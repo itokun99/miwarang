@@ -1,95 +1,103 @@
 # PROJECT KNOWLEDGE BASE
 
-**Generated:** 2026-11-02
-**Commit:** d4dbd69
+**Generated:** 2026-12-05
+**Commit:** e0b6fcb
 **Branch:** main
 
 ## OVERVIEW
-Senpi (OMO harness) extension `miwarang-senpi-delegate`: registers `miwarang_delegate` / `miwarang_wait` / `miwarang_cancel` tools that route eligible OMO targets (`category:*`, `agent:*`) to a local OpenCode v2 service or any configured CLI agent, and blocks native `task` calls for those targets. Plain ESM JavaScript on Bun - no build step, no TypeScript, no lint script. One runtime dependency: `typebox` (Senpi tool schemas only).
+Miwarang Delegate: a unified prompt-driven delegation tool. Hosts (Senpi/OMO extension, OpenCode V2 plugin, Pi/OMP extensions, MCP clients) hand a plain prompt to Miwarang; a configured `delegation` chain of harness backends (OpenCode CLI, Command Code, Koma SDK) executes it with their own model/agent. TypeScript on Bun, no build step, one runtime dep (`typebox`).
 
 ## STRUCTURE
 ```
 miwarang/
-├── src/
-│   ├── extension.js      # Senpi extension entry and runtime composition
-│   ├── delegate-routing.js # target/backend routing and failover
-│   ├── run-tools.js      # wait/cancel tools and run backend resolution
-│   ├── native-task.js    # native OMO task interception policy
-│   ├── config.js         # JSON config load/validate + target and command-candidate resolution
-│   ├── watch.js          # in-session background-run status
-│   ├── backends/
-│   │   ├── opencode.js   # opencode-v2 backend over `opencode api` (session lifecycle)
-│   │   └── command.js    # generic executor backend: argv invocation, run store, sanitizing
-│   └── runs/store.js     # opaque run_<uuid> metadata store (JSON files, 0600)
-├── test/                 # bun:test suites split by module and behavior
-├── docs/releases/        # house-format release notes (also the gh release body)
-├── config.example.json   # backend and OMO route examples
-└── CONTRIBUTING.md       # backend-adding checklist; PR expectations
+├── src/                  # extension entry, service, routing, config, MCP server, installer
+│   ├── backends/         # command + koma adapters, adapter contract
+│   └── runs/             # persistent run_<uuid> store (0600 JSON)
+├── integrations/         # opencode-plugin/, pi-extension/, omp-extension/ (+ checked-in dist/)
+├── skills/miwarang/      # canonical Agent Skill (SKILL.md + 4 references)
+├── test/                 # bun:test suites by module + support/extension-harness.ts
+├── scripts/              # check-skill.mjs (skill consistency gate)
+├── bin/miwarang.js       # Node-shebang launcher -> spawns Bun on src/installer.ts
+├── docs/releases/        # v0.1.0–v0.10.4 release notes (gh release body is the file verbatim)
+└── config.example.json   # v2 config: backends + delegation chain
 ```
 
 ## WHERE TO LOOK
 | Task | Location | Notes |
 |------|----------|-------|
-| Add/change a delegated target | config.example.json + README "Multi-harness routing" | keys are `category:<name>` / `agent:<name>`; resolution: exact → `category:*`/`agent:*` wildcard → `defaultRoute` |
-| Add a backend type | src/extension.js `createBackends` + src/backends/ adapter | follow the CONTRIBUTING "Adding a backend" checklist |
-| Tool schemas / agent guidance text | `pi.registerTool` in src/extension.js | delegate guidance; wait/cancel schemas in src/run-tools.js |
-| Model selection and harness defaults | src/delegate-routing.js, src/config.js | Command Code uses route candidates; OpenCode uses its configured default |
-| Route resolution + `resolvedVia` | src/config.js `resolveTargetRoute` | exact → `category:*`/`agent:*` wildcard → `defaultRoute`; delegate `details.resolvedVia` is `exact`/`wildcard`/`default` |
-| Block policy (`blockNativeTask`) | src/native-task.js | per-route flag overrides top-level; default `configured` blocks exact/wildcard matches; `defaultRoute` never blocks; `"all"` requires wildcard/defaultRoute |
-| Native `task` interception | `registerNativeTaskHook` in src/native-task.js | blocks per `blockNativeTask` policy, not route presence alone |
-| OpenCode API surface | src/backends/opencode.js | `POST /api/session`, `/prompt`, `/interrupt`, `GET /api/model`, `POST /api/experimental/session/<id>/wait`, `GET /api/session/<id>/message` |
-| Background runs and cancellation | src/run-tools.js, src/backends/command.js, src/runs/store.js, src/watch.js | lifecycle persistence, wait/cancel, and in-session status |
-| Release notes | docs/releases/<version>.md | GH release body is the file verbatim |
+| Change delegation behavior | `src/delegate-routing.ts` | chain walk, provider-failure fallback (`isProviderFailure`) |
+| Add a backend type | `src/backends/` + `createBackend` in `src/extension.ts` + validation in `src/config.ts` | follow CONTRIBUTING.md |
+| Config validation / legacy migration | `src/config.ts` | removed keys (routes, defaultRoute, defaultModels, pricePolicy, defaultBackend, blockNativeTask) each emit a v0.9.0 migration message |
+| Host-neutral service API | `src/service.ts` | `createMiwarangService` — delegate/wait/cancel + envelope |
+| MCP server | `src/mcp-server.ts` | JSON-RPC 2.0 stdio; three miwarang_* tools |
+| Installer targets | `src/installer.ts` | senpi, pi, opencode, claude-code, mcp snippet |
+| npm CLI entry | `bin/miwarang.js` | Node shebang; spawns `bun src/installer.ts` |
+| Wait/cancel resolution | `src/run-tools.ts` | explicit backend → stored run record → chain order |
+| Run persistence | `src/runs/store.ts` | opaque run IDs; path-traversal rejection |
+| In-session status | `src/watch.ts` | tracker, status line, `/miwarang` table |
+| Skill payload + gate | `skills/miwarang/`, `scripts/check-skill.mjs` | `npm run check:skill` must pass |
+| Release notes | `docs/releases/<v>.md` | `## Fixed` / `## Included` / `## Verification` with concrete counts |
 
 ## CODE MAP
-Refs = literal identifier occurrences in JavaScript files under `src/` and `test/`.
+Refs = identifier occurrences under `src/` + `test/`.
 
 | Symbol | Type | Location | Refs | Role |
 |--------|------|----------|------|------|
-| miwarangExtension | function (default export) | `src/extension.js:24` | 1 | Senpi entry; reads `MIWARANG_CONFIG` or the default config path |
-| setupExtension | function | `src/extension.js:31` | 4 | composes adapters, run tracker, and tool registrations |
-| loadConfig | function | `src/config.js:3` | 3 | reads and validates the JSON config |
-| resolveTargetRoute | function | `src/config.js:44` | 34 | resolves exact, wildcard, and default target routes |
-| resolveRoute | function | `src/config.js:9` | 17 | selects an ordered command-backend candidate from its catalog |
-| executeDelegate | function | `src/delegate-routing.js:13` | 3 | executes OpenCode defaults and command candidate/fallback routes |
-| configuredCommandModels | function | `src/delegate-routing.js:3` | 4 | builds a candidate catalog when a command backend has no probe |
-| createOpenCodeBackend | function | `src/backends/opencode.js:8` | 9 | OpenCode session lifecycle using harness defaults |
-| runOpenCodeCli | function | `src/backends/opencode.js:149` | 7 | execFile wrapper; timeouts surface as exit 124 |
-| createCommandBackend | function | `src/backends/command.js:80` | 9 | runs and tracks configured CLI processes |
-| buildCommandInvocation | function | `src/backends/command.js:11` | 8 | expands argv placeholders and prompt transport |
-| RunStore | class | `src/runs/store.js:8` | 20 | persists command-run lifecycle metadata |
-| createRunTracker | function | `src/watch.js:14` | 7 | tracks this session's background runs |
-| registerRunTools | function | `src/run-tools.js:4` | 3 | registers wait/cancel and `/miwarang` |
-| backendForRun | function | `src/run-tools.js:69` | 15 | selects the backend for wait/cancel IDs |
-| registerNativeTaskHook | function | `src/native-task.js:3` | 3 | applies native task block policy |
-| messageText | function | `src/backends/opencode.js:138` | 3 | extracts text from OpenCode messages |
+| RunStore | interface | `src/runs/store.ts` | 28 | persistent run records |
+| MiwarangConfig | interface | `src/config.ts` | 22 | config v2 contract |
+| createCommandBackend | function | `src/backends/command.ts` | 18 | CLI adapter lifecycle |
+| BackendAdapter | interface | `src/backends/types.ts` | 16 | adapter contract |
+| backendForRun | function | `src/run-tools.ts` | 15 | run→backend resolution |
+| TrackedRun | interface | `src/watch.ts` | 14 | in-memory run state |
+| redactSecrets | function | `src/redact.ts` | 13 | cross-backend redaction |
+| isTerminalState | function | `src/watch.ts` | 13 | terminal run detection |
+| createRunTracker | function | `src/watch.ts` | 11 | session run tracker |
+| BackendConfig | interface | `src/config.ts` | 10 | per-backend config |
+| runInstall | function | `src/installer.ts` | 10 | host installer dispatch |
+| buildCommandInvocation | function | `src/backends/command.ts` | 10 | argv construction |
+| createKomaBackend | function | `src/backends/koma.ts` | 9 | Koma SDK adapter |
+| RunRecord | interface | `src/runs/store.ts` | 8 | stored record shape |
+| createMiwarangService | function | `src/service.ts` | 7 | host-neutral service |
+| validateConfig | function | `src/config.ts` | 7 | config v2 gate |
+| buildEnvelope | function | `src/envelope.ts` | 6 | versioned result envelope |
+| loadConfig | function | `src/config.ts` | 5 | read + validate |
+| setupExtension | function | `src/extension.ts` | 4 | compose adapters/tools |
+| executeDelegate | function | `src/delegate-routing.ts` | 3 | chain execution |
+| emitDelta | function | `src/stream.ts` | 3 | streaming callbacks |
+| registerRunTools | function | `src/run-tools.ts` | 3 | wait/cancel + /miwarang |
 
 ## CONVENTIONS
-- Plain ESM JavaScript on Bun; no TypeScript, build script, or lint script. `typebox` is used at the Senpi tool-schema boundary.
-- Targets resolve exact route, then namespace wildcard, then `defaultRoute`; results include `resolvedVia` (`exact`, `wildcard`, or `default`).
-- OpenCode sessions use the configured default model and `orchestrator`; Command Code selects configured candidate models without a free-only gate.
-- Tests use `bun:test`; suites are split by module and behavior.
+- Bun executes `.ts` imports directly, `.ts` suffix in imports, no build step; strict `tsc --noEmit` covers only `src/**/*.ts`.
+- Miwarang is model-agnostic: backends get `{cwd, prompt, agent}`; never a model. `{{agent}}`/`{{cwd}}` are the only argv placeholders.
+- Prompt transport is one argv value or stdin (`promptInput`), never shell interpolation.
+- Tests are `bun:test`, split by module; `test/support/extension-harness.ts` provides mock backends and a UI recorder.
+- Integrations ship checked-in `dist/` bundles; regenerate, never hand-edit.
 
 ## ANTI-PATTERNS (THIS PROJECT)
-- Never commit API keys, tokens, local agent credentials, or generated run data.
-- Never hard-code OpenCode credentials or provider-specific headers; use the authenticated `opencode api` CLI.
-- Do not load the extension through both the global wrapper and `senpi -e`; tools would register twice.
-- Do not push or release this public repository unless the user asks.
+- Never commit API keys, tokens, or generated run data; never edit a user's live `~/.config/miwarang/config.json`.
+- Never select or pass a model anywhere in Miwarang; the harness owns it.
+- Do not publish/release or push this repository unless the user asks.
+- Do not load the extension through both the global wrapper and `senpi -e` (double registration).
 
 ## UNIQUE STYLES
-- Release flow: bump `package.json` version, write `docs/releases/<version>.md` (`## Fixed` / `## Included` + `## Verification` with concrete numbers), `chore(release): vX.Y.Z` commit, annotated tag, `gh release create --notes-file docs/releases/vX.Y.Z.md`.
-- Conventional Commits with short subjects.
-- Verification claims cite concrete counts and commands rather than adjectives.
+- Release flow: bump `package.json`, write `docs/releases/<v>.md` (Fixed/Included/Verification with concrete counts), `chore(release): vX.Y.Z` commit, annotated tag, `gh release create --notes-file`.
+- Verification claims cite commands and counts, never adjectives.
+- Skill version is pinned by `scripts/check-skill.mjs` (currently 1.2.0) and must match `skills/miwarang/SKILL.md`.
 
 ## COMMANDS
 ```bash
-bun install                                  # single dependency: typebox
-bun test
-senpi -e ./src/extension.js --list-models    # one-off; omit when the global wrapper is loaded
-opencode api GET /api/model                  # manual catalog inspection; delegate sessions use OpenCode defaults
+bun install                                   # typebox only
+bun test                                      # full suite
+npm run check                                 # tsc --noEmit (src/)
+npm run check:skill                           # skill consistency gate
+npx miwarang init                             # interactive installer (published package)
+bun src/installer.ts init --target mcp        # local installer
+MIWARANG_CONFIG=path bun src/mcp-server.ts    # run MCP server
+senpi -e ./src/extension.ts                   # one-off load; omit if global wrapper present
 ```
 
 ## NOTES
-- `MIWARANG_CONFIG` overrides the config path; default is `~/.config/miwarang/config.json`; a missing or invalid config fails extension load.
-- Senpi caches the extension module at session start; use `/reload` after editing `src/`.
-- `.omo/` contains local working state and is deliberately untracked; keep it out of release changes.
+- `MIWARANG_CONFIG` overrides the config path; default `~/.config/miwarang/config.json`; invalid config fails extension load.
+- Senpi caches the extension module; `/reload` after editing `src/`.
+- `.omo/`, `.commandcode/`, `docs/superpowers/plans/` are local state, git-ignored.
+- npm dist-tags: `latest` = 0.10.4, `legacy` = 0.10.3.
