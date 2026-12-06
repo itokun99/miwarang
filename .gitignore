@@ -7,3 +7,6 @@ coverage/
 docs/superpowers/plans/
 .omo/
 .commandcode/
+website/.vitepress/cache/
+website/.vitepress/dist/
+website/src/releases/
