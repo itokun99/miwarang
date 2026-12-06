@@ -7,13 +7,17 @@ the right artifact:
 npx miwarang init
 ```
 
-| You use | Installer does |
-| --- | --- |
-| OMO / Senpi | copies the extension into `~/.omo/agent/extensions/miwarang/` and seeds `~/.config/miwarang/config.json` from the example when none exists |
-| Pi | copies the extension into `~/.pi/agent/extensions/miwarang.js` |
-| OpenCode | copies the plugin into `.opencode/plugins/miwarang/` (or `~/.config/opencode/plugins/` with `--global`) |
-| Claude Code | registers the MCP server in the project `.mcp.json` and `~/.claude/claude.json` |
-| Other MCP host | prints a ready-to-paste `mcpServers` snippet |
+The installer asks which host you use and wires the right artifact:
+
+- **OMO / Senpi** — copies the extension into
+  `~/.omo/agent/extensions/miwarang/` and seeds
+  `~/.config/miwarang/config.json` from the example when none exists.
+- **Pi** — copies the extension into `~/.pi/agent/extensions/miwarang.js`.
+- **OpenCode** — copies the plugin into `.opencode/plugins/miwarang/`
+  (or `~/.config/opencode/plugins/` with `--global`).
+- **Claude Code** — registers the MCP server in the project `.mcp.json` and
+  `~/.claude/claude.json`.
+- **Other MCP host** — prints a ready-to-paste `mcpServers` snippet.
 
 ## Non-interactive install
 
