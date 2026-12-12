@@ -156,15 +156,17 @@ describe("host integrations (phase 3)", () => {
 
 describe("checked-in dist bundles", () => {
   const BUNDLES = [
-    { entry: "integrations/opencode-plugin/index.ts", out: "integrations/opencode-plugin/dist/index.js" },
-    { entry: "integrations/pi-extension/miwarang.ts", out: "integrations/pi-extension/dist/miwarang.js" },
-    { entry: "integrations/omp-extension/miwarang.ts", out: "integrations/omp-extension/dist/miwarang.js" },
+    { entry: "integrations/opencode-plugin/index.ts", out: "integrations/opencode-plugin/dist/index.js", external: ["@opencode/plugin"] },
+    { entry: "integrations/pi-extension/miwarang.ts", out: "integrations/pi-extension/dist/miwarang.js", external: [] },
+    { entry: "integrations/omp-extension/miwarang.ts", out: "integrations/omp-extension/dist/miwarang.js", external: [] },
   ];
 
-  test.each(BUNDLES)("$out is byte-identical to a fresh build of $entry", async ({ entry, out }) => {
+  test.each(BUNDLES)("$out is byte-identical to a fresh build of $entry", async ({ entry, out, external }) => {
     const distDir = await mkdtemp(join(tmpdir(), "miwarang-dist-"));
     const fresh = join(distDir, "bundle.js");
-    const build = Bun.spawnSync(["bun", "build", entry, "--target=node", "--format=esm", "--outfile", fresh], {
+    const args = ["bun", "build", entry, "--target=node", "--format=esm", "--outfile", fresh];
+    for (const name of external) args.push("--external", name);
+    const build = Bun.spawnSync(args, {
       cwd: REPO,
     });
     expect(build.exitCode).toBe(0);

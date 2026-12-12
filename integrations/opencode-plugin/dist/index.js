@@ -1,7 +1,5 @@
-// integrations/opencode-plugin/node_modules/@opencode/plugin/index.js
-var Plugin = { define: (def) => def };
-
 // integrations/opencode-plugin/index.ts
+import { Plugin } from "@opencode/plugin";
 import { homedir as homedir2 } from "node:os";
 import { join as join2 } from "node:path";
 
