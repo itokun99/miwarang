@@ -145,7 +145,7 @@ Background runs carry the caller's thread/session identity (`omoThreadId`) along
 
 ### Backend types
 
-- `opencode-cli` — runs `opencode run` (the supported glm-5.3-flashmation path per [opencode.ai/docs](https://opencode.ai/docs/cli)). The OpenCode harness supplies its configured model; Miwarang only passes the configured agent. The old experimental `opencode-v2` SDK backend was removed in v0.9.0.
+- `opencode-cli` — runs `opencode run` (the supported automation path per [opencode.ai/docs](https://opencode.ai/docs/cli)). The OpenCode harness supplies its configured model; Miwarang only passes the configured agent. The old experimental `opencode-v2` SDK backend was removed in v0.9.0.
 - `command` — any executable plus an argv array. Placeholders: `{{agent}}` and `{{cwd}}`. `promptInput` is `argument` (append the prompt as one argument) or `stdin` (default; write the prompt to stdin). Commands run without a shell; prompts are never interpolated into a command string.
 - `koma-sdk` — speaks Koma's SDK stdio adapter (`koma sdk serve`), a JSON Lines protocol (`hello`, `create`, `submit`, `state` events, `interrupt`, `detach`). Koma's headless `koma run` prints only session metadata, so the SDK adapter is the supported path. Koma owns its model and agent; Miwarang sends only the prompt, cwd, and policy (default `{ "plan": "forbid", "approval": "reject" }`).
 
@@ -166,7 +166,7 @@ The v0.8 keys `routes`, `defaultRoute`, `defaultModels`, `pricePolicy`, `default
 }
 ```
 
-Command Code print mode uses its built-in General agent unless the harness is configured otherwise. `--tools-enable agent,agent_output` lets General delegate to the agents registered in that Command Code installation. `--yolo` is required: print mode denies file writes and shell by default, so without it the harness cannot perform edits or run tools. With `--yolo`, commandcode glm-5.3-flash-approves every tool call — scope each delegation with an explicit `cwd` and prefer dedicated worktrees for risky edits.
+Command Code print mode uses its built-in General agent unless the harness is configured otherwise. `--tools-enable agent,agent_output` lets General delegate to the agents registered in that Command Code installation. `--yolo` is required: print mode denies file writes and shell by default, so without it the harness cannot perform edits or run tools. With `--yolo`, commandcode auto-approves every tool call — scope each delegation with an explicit `cwd` and prefer dedicated worktrees for risky edits.
 
 ## Tracking background runs
 

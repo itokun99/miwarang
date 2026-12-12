@@ -114,7 +114,7 @@ export function setupExtension(
       "Only prompt is required. mode defaults to foreground; use background only for asynchronous work. Omit cwd to inherit the active workspace context.",
       "Omit backend to follow the configured delegation chain order. Pass backend only for an intentional user-required override. Foreground provider failures may continue through the chain; background runtime failures are reported instead of retried silently.",
       "Each backend's agent comes from the Miwarang config (for example an Orchestrator agent for OpenCode); Miwarang never selects or overrides a model.",
-      "Use miwarang_wait or miwarang_cancel with the returned run ID for background work. Background delegations are tracked glm-5.3-flashmatically: the session status line lists active runs, /miwarang shows the full table, and miwarang_wait returns the terminal result.",
+      "Use miwarang_wait or miwarang_cancel with the returned run ID for background work. Background delegations are tracked automatically: the session status line lists active runs, /miwarang shows the full table, and miwarang_wait returns the terminal result.",
     ],
     parameters: Type.Object({
       prompt: Type.String({
