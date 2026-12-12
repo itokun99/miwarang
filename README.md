@@ -1,5 +1,7 @@
 # Miwarang Delegate
 
+[![CI](https://github.com/itokun99/miwarang/actions/workflows/ci.yml/badge.svg)](https://github.com/itokun99/miwarang/actions/workflows/ci.yml)
+
 Miwarang is a unified, prompt-driven delegation tool. It hands a complete task prompt to configured second-orchestrator harnesses — OpenCode CLI, Command Code, Koma, or any command-line agent — while every harness keeps owning its model and agent. Miwarang never selects a model and never runs an agent itself.
 
 It ships in three shapes backed by one core: a Senpi/OMO extension, an OpenCode V2 plugin, Pi/OMP extensions, and a stdio MCP server that any MCP-speaking host (Claude Code, Cursor, OpenCode, …) can call.
