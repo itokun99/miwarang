@@ -3,13 +3,33 @@
   "version": "0.10.4",
   "type": "module",
   "description": "Miwarang delegation tools for OpenCode V2: delegate, wait, and cancel across configured harnesses.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git://github.com/itokun99/miwarang.git",
+    "directory": "integrations/opencode-plugin"
+  },
+  "keywords": [
+    "opencode",
+    "plugin",
+    "delegation",
+    "agents",
+    "harness",
+    "miwarang"
+  ],
   "exports": {
     ".": "./dist/index.js"
   },
-  "dependencies": {
-    "@opencode/plugin": "latest"
+  "peerDependencies": {
+    "@opencode/plugin": ">=2"
   },
   "files": [
-    "dist"
-  ]
+    "dist",
+    "README.md"
+  ],
+  "peerDependenciesMeta": {
+    "@opencode/plugin": {
+      "optional": true
+    }
+  }
 }

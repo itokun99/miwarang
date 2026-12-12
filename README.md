@@ -44,6 +44,12 @@ npx miwarang init --target mcp
 npx miwarang uninstall --target senpi
 ```
 
+OpenCode users can skip the file copy and install the published plugin package instead, which OpenCode keeps updated on its own:
+
+```sh
+opencode plugin add miwarang-opencode-plugin
+```
+
 Set `MIWARANG_CONFIG` to use a different config file; without it the extension and MCP server read `~/.config/miwarang/config.json`.
 
 ## Requirements
