@@ -57,7 +57,13 @@ async function copyTo(src: string, dest: string): Promise<void> {
 
 function serverEntry(): { command: string; args: string[] } {
   // Prefer the installed package layout; fall back to this checkout.
+  // Under npx/npm the package root is the install root, so the absolute path is the
+  // package's own src/mcp-server.ts; pointing at a checkout only happens in-repo.
   const serverTs = join(REPO_ROOT, "src", "mcp-server.ts");
+  const npx = process.env.npm_config_user_agent?.includes("npx") === true;
+  if (npx) {
+    return { command: "bunx", args: ["miwarang-mcp"] };
+  }
   return { command: "bun", args: [serverTs] };
 }
 

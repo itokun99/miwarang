@@ -20,7 +20,16 @@ var LEGACY_BACKEND_TYPES = {
   "opencode-v2": "opencode-cli (OpenCode now runs through its CLI; the SDK backend was removed)"
 };
 async function loadConfig(path) {
-  const config = JSON.parse(await readFile(path, "utf8"));
+  let raw;
+  try {
+    raw = await readFile(path, "utf8");
+  } catch (error) {
+    if (error?.code === "ENOENT") {
+      throw new Error(`Miwarang config not found at ${path}. Run \`npx miwarang init\` to create one, ` + "or set MIWARANG_CONFIG to point at an existing config file.");
+    }
+    throw error;
+  }
+  const config = JSON.parse(raw);
   validateConfig(config);
   return config;
 }
