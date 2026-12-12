@@ -14,6 +14,17 @@ One npm package, one command — the installer asks which host you use and wires
 npx miwarang init
 ```
 
+If anything looks wrong after installing, run the self-check:
+
+```sh
+npx miwarang doctor
+```
+
+It verifies the Bun runtime, the config file (with the init hint when the file is
+missing), each configured backend's binary on `PATH`, the delegation chain order,
+the run directory permissions, and which host artifacts are installed. It exits
+non-zero when a check fails, so it also works as a post-install smoke test.
+
 | You use | Installer does |
 |---|---|
 | OMO / Senpi | copies the extension into `~/.omo/agent/extensions/miwarang/` and seeds `~/.config/miwarang/config.json` from the example when none exists |

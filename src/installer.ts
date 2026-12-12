@@ -246,11 +246,20 @@ async function main(argv: string[]): Promise<void> {
     return;
   }
 
+  if (command === "doctor") {
+    const { runDoctor, formatDoctorReport } = await import("./doctor.ts");
+    const report = await runDoctor();
+    console.log(formatDoctorReport(report));
+    if (report.failed > 0) process.exit(1);
+    return;
+  }
+
   console.log(`Miwarang installer.
 
 Usage:
   miwarang init [--target senpi|pi|opencode|claude-code|mcp] [--global]
   miwarang uninstall --target <same> [--global]
+  miwarang doctor          # check runtime, config, backends, run dir, hosts
 `);
 }
 
