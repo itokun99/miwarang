@@ -1,6 +1,6 @@
 {
   "name": "miwarang-opencode-plugin",
-  "version": "0.9.3",
+  "version": "0.10.4",
   "type": "module",
   "description": "Miwarang delegation tools for OpenCode V2: delegate, wait, and cancel across configured harnesses.",
   "exports": {

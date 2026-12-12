@@ -1,11 +1,326 @@
-// @bun
+// node_modules/typebox/build/system/memory/metrics.mjs
+var Metrics = {
+  assign: 0,
+  create: 0,
+  clone: 0,
+  discard: 0,
+  update: 0
+};
+
+// node_modules/typebox/build/guard/guard.mjs
+function IsArray(value) {
+  return Array.isArray(value);
+}
+function IsBigInt(value) {
+  return IsEqual(typeof value, "bigint");
+}
+function IsBoolean(value) {
+  return IsEqual(typeof value, "boolean");
+}
+function IsNull(value) {
+  return IsEqual(value, null);
+}
+function IsNumber(value) {
+  return Number.isFinite(value);
+}
+function IsObject(value) {
+  return IsEqual(typeof value, "object") && !IsNull(value);
+}
+function IsString(value) {
+  return IsEqual(typeof value, "string");
+}
+function IsEqual(left, right) {
+  return left === right;
+}
+function IsClassInstance(value) {
+  if (!IsObject(value))
+    return false;
+  const proto = globalThis.Object.getPrototypeOf(value);
+  if (IsNull(proto))
+    return false;
+  return IsEqual(typeof proto.constructor, "function") && !(IsEqual(proto.constructor, globalThis.Object) || IsEqual(proto.constructor.name, "Object"));
+}
+function IsUnsafePropertyKey(key) {
+  return IsEqual(key, "__proto__") || IsEqual(key, "constructor") || IsEqual(key, "prototype");
+}
+function HasPropertyKey(value, key) {
+  return IsUnsafePropertyKey(key) ? Object.prototype.hasOwnProperty.call(value, key) : (key in value);
+}
+function Keys(value) {
+  return Object.getOwnPropertyNames(value);
+}
+function Symbols(value) {
+  return Object.getOwnPropertySymbols(value);
+}
+// node_modules/typebox/build/guard/globals.mjs
+function IsTypeArray(value) {
+  return globalThis.ArrayBuffer.isView(value);
+}
+function IsRegExp(value) {
+  return value instanceof globalThis.RegExp;
+}
+function IsSet(value) {
+  return value instanceof globalThis.Set;
+}
+function IsMap(value) {
+  return value instanceof globalThis.Map;
+}
+// node_modules/typebox/build/system/settings/settings.mjs
+var settings = {
+  immutableTypes: false,
+  maxErrors: 8,
+  maxParseErrors: 1,
+  maxInstantiationCount: 128,
+  useAcceleration: true,
+  exactOptionalPropertyTypes: false,
+  enumerableKind: false,
+  correctiveParse: false,
+  unionPrioritySort: true
+};
+function Get() {
+  return settings;
+}
+// node_modules/typebox/build/system/memory/freeze.mjs
+function Freeze(value) {
+  return Get().immutableTypes ? Object.freeze(value) : value;
+}
+// node_modules/typebox/build/system/memory/clone.mjs
+function FromClassInstance(value) {
+  return value;
+}
+function IsSchemaObject(value) {
+  return HasPropertyKey(value, "~kind") || HasPropertyKey(value, "~unsafe");
+}
+function FromSchemaObject(value) {
+  const result = {};
+  for (const key of Keys(value)) {
+    if (IsUnsafePropertyKey(key))
+      continue;
+    const descriptor = Object.getOwnPropertyDescriptor(value, key);
+    descriptor.value = FromValue(descriptor.value);
+    if (IsEqual(descriptor.enumerable, true)) {
+      result[key] = descriptor.value;
+    } else {
+      Object.defineProperty(result, key, descriptor);
+    }
+  }
+  return result;
+}
+function FromPlainObject(value) {
+  const result = {};
+  for (const key of Keys(value)) {
+    if (IsUnsafePropertyKey(key))
+      continue;
+    result[key] = FromValue(value[key]);
+  }
+  for (const key of Symbols(value)) {
+    result[key] = FromValue(value[key]);
+  }
+  return result;
+}
+function FromObject(value) {
+  return IsClassInstance(value) ? FromClassInstance(value) : IsSchemaObject(value) ? FromSchemaObject(value) : FromPlainObject(value);
+}
+function FromArray(value) {
+  return value.map((element) => FromValue(element));
+}
+function FromTypedArray(value) {
+  return value.slice();
+}
+function FromRegExp(value) {
+  return new RegExp(value.source, value.flags);
+}
+function FromMap(value) {
+  return new Map(FromValue([...value.entries()]));
+}
+function FromSet(value) {
+  return new Set(FromValue([...value.values()]));
+}
+function FromValue(value) {
+  return IsTypeArray(value) ? FromTypedArray(value) : IsRegExp(value) ? FromRegExp(value) : IsMap(value) ? FromMap(value) : IsSet(value) ? FromSet(value) : IsArray(value) ? FromArray(value) : IsObject(value) ? FromObject(value) : value;
+}
+function Clone(value) {
+  Metrics.clone += 1;
+  return FromValue(value);
+}
+// node_modules/typebox/build/system/memory/create.mjs
+function MergeHidden(left, right) {
+  for (const key of Object.keys(right)) {
+    Object.defineProperty(left, key, {
+      configurable: true,
+      writable: true,
+      enumerable: false,
+      value: right[key]
+    });
+  }
+  return left;
+}
+function Merge(left, right) {
+  return { ...left, ...right };
+}
+function Create(hidden, enumerable, options = {}) {
+  Metrics.create += 1;
+  const withOptions = Merge(enumerable, options);
+  const withHidden = Get().enumerableKind ? Merge(withOptions, hidden) : MergeHidden(withOptions, hidden);
+  return Freeze(withHidden);
+}
+// node_modules/typebox/build/system/memory/update.mjs
+function Update(current, hidden, enumerable) {
+  Metrics.update += 1;
+  const settings = Get();
+  const result = Clone(current);
+  for (const key of Object.keys(hidden)) {
+    Object.defineProperty(result, key, {
+      configurable: true,
+      writable: true,
+      enumerable: settings.enumerableKind,
+      value: hidden[key]
+    });
+  }
+  for (const key of Object.keys(enumerable)) {
+    Object.defineProperty(result, key, {
+      configurable: true,
+      enumerable: true,
+      writable: true,
+      value: enumerable[key]
+    });
+  }
+  return Freeze(result);
+}
+// node_modules/typebox/build/type/types/schema.mjs
+function IsSchema(value) {
+  return IsObject(value);
+}
+
+// node_modules/typebox/build/type/engine/optional/instantiate_add.mjs
+function AddOptionalOperation(type) {
+  return Update(type, { "~optional": true }, {});
+}
+function AddOptionalAction(type, options) {
+  const result = Update(AddOptionalOperation(type), {}, options);
+  return result;
+}
+
+// node_modules/typebox/build/type/action/_add_optional.mjs
+function AddOptional(type, options = {}) {
+  return AddOptionalAction(type, options);
+}
+
+// node_modules/typebox/build/type/types/_optional.mjs
+function Optional(type) {
+  return AddOptional(type);
+}
+function IsOptional(value) {
+  return IsSchema(value) && HasPropertyKey(value, "~optional");
+}
+
+// node_modules/typebox/build/type/types/properties.mjs
+function RequiredArray(properties) {
+  return Keys(properties).filter((key) => !IsOptional(properties[key]));
+}
+
+// node_modules/typebox/build/type/types/object.mjs
+function _Object_(properties, options = {}) {
+  const requiredKeys = RequiredArray(properties);
+  const required = requiredKeys.length > 0 ? { required: requiredKeys } : {};
+  return Create({ "~kind": "Object" }, { type: "object", ...required, properties }, options);
+}
+// node_modules/typebox/build/system/hashing/hash.mjs
+var ByteMarker;
+(function(ByteMarker) {
+  ByteMarker[ByteMarker["Array"] = 0] = "Array";
+  ByteMarker[ByteMarker["BigInt"] = 1] = "BigInt";
+  ByteMarker[ByteMarker["Boolean"] = 2] = "Boolean";
+  ByteMarker[ByteMarker["Date"] = 3] = "Date";
+  ByteMarker[ByteMarker["Constructor"] = 4] = "Constructor";
+  ByteMarker[ByteMarker["Function"] = 5] = "Function";
+  ByteMarker[ByteMarker["Null"] = 6] = "Null";
+  ByteMarker[ByteMarker["Number"] = 7] = "Number";
+  ByteMarker[ByteMarker["Object"] = 8] = "Object";
+  ByteMarker[ByteMarker["RegExp"] = 9] = "RegExp";
+  ByteMarker[ByteMarker["String"] = 10] = "String";
+  ByteMarker[ByteMarker["Symbol"] = 11] = "Symbol";
+  ByteMarker[ByteMarker["TypeArray"] = 12] = "TypeArray";
+  ByteMarker[ByteMarker["Undefined"] = 13] = "Undefined";
+})(ByteMarker || (ByteMarker = {}));
+var Accumulator = BigInt("14695981039346656037");
+var [Prime, Size] = [BigInt("1099511628211"), BigInt("18446744073709551616")];
+var Bytes = Array.from({ length: 256 }).map((_, i) => BigInt(i));
+var F64 = new Float64Array(1);
+var F64In = new DataView(F64.buffer);
+var F64Out = new Uint8Array(F64.buffer);
+var encoder = new TextEncoder;
+// node_modules/typebox/build/type/types/integer.mjs
+var IntegerPattern = "-?(?:0|[1-9][0-9]*)";
+// node_modules/typebox/build/type/types/literal.mjs
+class InvalidLiteralValue extends Error {
+  constructor(value) {
+    super(`Invalid Literal value`);
+    Object.defineProperty(this, "cause", {
+      value: { value },
+      writable: false,
+      configurable: false,
+      enumerable: false
+    });
+  }
+}
+function LiteralTypeName(value) {
+  return IsBigInt(value) ? "bigint" : IsBoolean(value) ? "boolean" : IsNumber(value) ? "number" : IsString(value) ? "string" : (() => {
+    throw new InvalidLiteralValue(value);
+  })();
+}
+function Literal(value, options) {
+  return Create({ "~kind": "Literal" }, { type: LiteralTypeName(value), const: value }, options);
+}
+// node_modules/typebox/build/type/types/number.mjs
+var NumberPattern = "-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?";
+// node_modules/typebox/build/type/types/string.mjs
+var StringPattern = ".*";
+function String2(options) {
+  return Create({ "~kind": "String" }, { type: "string" }, options);
+}
+
+// node_modules/typebox/build/type/types/union.mjs
+function Union(anyOf, options = {}) {
+  return Create({ "~kind": "Union" }, { anyOf }, options);
+}
+
+// node_modules/typebox/build/type/types/record.mjs
+var IntegerKey = `^${IntegerPattern}$`;
+var NumberKey = `^${NumberPattern}$`;
+var StringKey = `^${StringPattern}$`;
+// node_modules/typebox/build/type/script/token/internal/char.mjs
+function Range(start, end) {
+  return Array.from({ length: end - start + 1 }, (_, i) => String.fromCharCode(start + i));
+}
+var Alpha = [
+  ...Range(97, 122),
+  ...Range(65, 90)
+];
+var Zero = "0";
+var NonZero = Range(49, 57);
+var Digit = [Zero, ...NonZero];
+var UnderScore = "_";
+var DollarSign = "$";
+
+// node_modules/typebox/build/type/script/token/unsigned_integer.mjs
+var AllowedDigits = [...Digit, UnderScore];
+// node_modules/typebox/build/type/script/token/ident.mjs
+var Initial = [...Alpha, UnderScore, DollarSign];
+var Remaining = [...Initial, ...Digit];
+// node_modules/typebox/build/type/script/token/unsigned_number.mjs
+var AllowedDigits2 = [...Digit, UnderScore];
+// node_modules/typebox/build/type/engine/helpers/keys.mjs
+var integerKeyPattern = new RegExp("^(?:0|[1-9][0-9]*)$");
+
+// node_modules/typebox/build/type/engine/indexed/from_object.mjs
+var NumericKeyPattern = new RegExp(IntegerKey);
 // integrations/omp-extension/miwarang.ts
-import { Type as Type2 } from "typebox";
-import { homedir as homedir2 } from "os";
-import { join as join2 } from "path";
+import { homedir as homedir2 } from "node:os";
+import { join as join2 } from "node:path";
 
 // src/config.ts
-import { readFile } from "fs/promises";
+import { readFile } from "node:fs/promises";
 var BACKEND_TYPES = ["opencode-cli", "command", "koma-sdk"];
 var REMOVED_KEYS = [
   ["routes", "delegate by prompt instead; the delegation chain order lives in `delegation`"],
@@ -84,13 +399,13 @@ function validateBackend(id, backend) {
 }
 
 // src/backends/command.ts
-import { spawn as spawnProcess } from "child_process";
+import { spawn as spawnProcess } from "node:child_process";
 
 // src/runs/store.ts
-import { randomUUID } from "crypto";
-import { mkdir, readFile as readFile2, rm, writeFile } from "fs/promises";
-import { homedir } from "os";
-import { join } from "path";
+import { randomUUID } from "node:crypto";
+import { mkdir, readFile as readFile2, rm, writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join } from "node:path";
 var RUN_ID_PATTERN = /^run_[0-9a-f-]{36}$/i;
 
 class RunStore {
@@ -146,7 +461,11 @@ function expandHome(path) {
 // src/redact.ts
 var SECRET_PATTERNS = [
   /(Bearer\s+)[^\s"'`]+/gi,
-  /((?:api[-_]?key|token|secret)\s*[:=]\s*)[^\s"'`]+/gi
+  /((?:api[-_]?key|token|secret)\s*[:=]\s*)[^\s"'`]+/gi,
+  /\b((?:sk|pk|rk)-)[A-Za-z0-9_-]{8,}/g,
+  /\b(gh[pousr]_)[A-Za-z0-9]{16,}/g,
+  /\b(xox[abprs]-)[A-Za-z0-9-]{10,}/g,
+  /\b(AKIA)[0-9A-Z]{16}/g
 ];
 function redactSecrets(text) {
   return SECRET_PATTERNS.reduce((value, pattern) => value.replace(pattern, "$1[redacted]"), String(text ?? ""));
@@ -439,7 +758,7 @@ function runResult(record) {
 }
 
 // src/backends/koma.ts
-import { spawn as spawnProcess2 } from "child_process";
+import { spawn as spawnProcess2 } from "node:child_process";
 var DEFAULT_TIMEOUT_MS = 10 * 60 * 1000;
 var HANDSHAKE_TIMEOUT_MS = 30 * 1000;
 var DEFAULT_ARGS = ["sdk", "serve"];
@@ -532,7 +851,7 @@ function createKomaBackend(config = {}, dependencies = {}) {
     session.completion = (async () => {
       try {
         const state = await session.connection.waitForTurn();
-        const text = assistantText(state, `koma run ${record.id}`);
+        const text = redactSecrets(assistantText(state, `koma run ${record.id}`));
         await runStore.update(record.id, {
           state: "completed",
           exitCode: 0,
@@ -913,9 +1232,6 @@ function buildEnvelope({
   };
 }
 
-// src/run-tools.ts
-import { Type } from "typebox";
-
 // src/watch.ts
 var TERMINAL_STATES = new Set(["completed", "failed", "cancelled"]);
 function isTerminalState(state) {
@@ -1081,13 +1397,13 @@ function createBackends(config, store) {
   }
   return backends;
 }
-var params = Type2.Object({
-  prompt: Type2.Optional(Type2.String({ description: "For delegate. Complete delegated task, preserving the original constraints and acceptance criteria." })),
-  mode: Type2.Optional(Type2.Union([Type2.Literal("foreground"), Type2.Literal("background")], { description: "Defaults to foreground. Use background only for async work." })),
-  backend: Type2.Optional(Type2.String({ description: "Optional harness override. Omit to follow the configured delegation chain." })),
-  cwd: Type2.Optional(Type2.String({ description: "Optional absolute project directory." })),
-  runId: Type2.Optional(Type2.String({ description: "Run or session ID for wait/cancel." })),
-  action: Type2.Optional(Type2.Union([Type2.Literal("delegate"), Type2.Literal("wait"), Type2.Literal("cancel")], { description: "Defaults to delegate when prompt is set; wait or cancel needs runId." }))
+var params = _Object_({
+  prompt: Optional(String2({ description: "For delegate. Complete delegated task, preserving the original constraints and acceptance criteria." })),
+  mode: Optional(Union([Literal("foreground"), Literal("background")], { description: "Defaults to foreground. Use background only for async work." })),
+  backend: Optional(String2({ description: "Optional harness override. Omit to follow the configured delegation chain." })),
+  cwd: Optional(String2({ description: "Optional absolute project directory." })),
+  runId: Optional(String2({ description: "Run or session ID for wait/cancel." })),
+  action: Optional(Union([Literal("delegate"), Literal("wait"), Literal("cancel")], { description: "Defaults to delegate when prompt is set; wait or cancel needs runId." }))
 });
 async function miwarang_default(pi) {
   const configPath = process.env.MIWARANG_CONFIG ?? join2(homedir2(), ".config/miwarang/config.json");
