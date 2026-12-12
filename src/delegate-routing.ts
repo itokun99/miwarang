@@ -25,6 +25,14 @@ export interface DelegateResult {
   [key: string]: any;
 }
 
+// Provider-outage wording shared by every harness we know of.
+const GENERIC_PROVIDER_PATTERN =
+  /(?:quota|rate ?limit|usage limit|5-hour|weekly limit|credits exhausted|insufficient (?:quota|credits)|too many requests|429)/i;
+
+// Exit codes that conventionally mean "the provider, not the task, failed".
+// 429 is rate limiting; 402/403 are quota/payment refusals.
+const DEFAULT_PROVIDER_EXIT_CODES = [429, 402, 403];
+
 export async function executeDelegate(
   config: MiwarangConfig,
   backends: Record<string, BackendAdapter>,
@@ -90,15 +98,35 @@ export async function executeDelegate(
 
 export function isProviderFailure(backend: BackendConfig, error: unknown): boolean {
   const message = String((error as Error)?.message ?? error);
-  if (backend.type === "opencode-cli") {
-    return (
-      /OpenCode session \S+ (?:failed|returned no assistant text)/i.test(message) ||
-      /OpenCode API \S+ \S+ failed \(exit \d+\)/i.test(message) ||
-      /(?:quota|rate limit|usage limit|5-hour|weekly limit|credits exhausted|429)/i.test(message)
-    );
-  }
-  if (backend.type === "command") {
-    return /(?:quota|rate limit|usage limit|5-hour|weekly limit|credits exhausted|429)/i.test(message);
+  if (isProviderExitCode(backend, message)) return true;
+  if (matchesProviderPattern(backend, message)) return true;
+  // Every backend type can signal a provider outage; previously koma-sdk and
+  // future types always returned false, so a quota hit in Koma stopped the chain.
+  return GENERIC_PROVIDER_PATTERN.test(message);
+}
+
+/** Exit codes a backend declares as provider-failure signals (config: providerExitCodes). */
+function isProviderExitCode(backend: BackendConfig, message: string): boolean {
+  const configured = Array.isArray(backend.providerExitCodes) ? backend.providerExitCodes : DEFAULT_PROVIDER_EXIT_CODES;
+  const codes = configured.filter((code: unknown): code is number => typeof code === "number");
+  if (!codes.length) return false;
+  // Backends report failures as "... failed with exit code N ...".
+  const match = /exit code (-?\d+)/i.exec(message);
+  if (!match) return false;
+  return codes.includes(Number(match[1]));
+}
+
+/** Message patterns a backend declares as provider-failure signals (config: providerFailurePatterns). */
+function matchesProviderPattern(backend: BackendConfig, message: string): boolean {
+  const configured = backend.providerFailurePatterns;
+  if (!Array.isArray(configured)) return false;
+  for (const pattern of configured) {
+    if (typeof pattern !== "string" || !pattern) continue;
+    try {
+      if (new RegExp(pattern, "i").test(message)) return true;
+    } catch {
+      // An invalid user pattern must not break delegation; treat it as non-matching.
+    }
   }
   return false;
 }

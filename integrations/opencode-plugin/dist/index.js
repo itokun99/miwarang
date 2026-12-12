@@ -840,6 +840,8 @@ function redact(text) {
 }
 
 // src/delegate-routing.ts
+var GENERIC_PROVIDER_PATTERN = /(?:quota|rate ?limit|usage limit|5-hour|weekly limit|credits exhausted|insufficient (?:quota|credits)|too many requests|429)/i;
+var DEFAULT_PROVIDER_EXIT_CODES = [429, 402, 403];
 async function executeDelegate(config, backends, request) {
   const { prompt, backend: backendOverride, mode, cwd } = request;
   if (typeof prompt !== "string" || !prompt) {
@@ -890,11 +892,33 @@ async function executeDelegate(config, backends, request) {
 }
 function isProviderFailure(backend, error) {
   const message = String(error?.message ?? error);
-  if (backend.type === "opencode-cli") {
-    return /OpenCode session \S+ (?:failed|returned no assistant text)/i.test(message) || /OpenCode API \S+ \S+ failed \(exit \d+\)/i.test(message) || /(?:quota|rate limit|usage limit|5-hour|weekly limit|credits exhausted|429)/i.test(message);
-  }
-  if (backend.type === "command") {
-    return /(?:quota|rate limit|usage limit|5-hour|weekly limit|credits exhausted|429)/i.test(message);
+  if (isProviderExitCode(backend, message))
+    return true;
+  if (matchesProviderPattern(backend, message))
+    return true;
+  return GENERIC_PROVIDER_PATTERN.test(message);
+}
+function isProviderExitCode(backend, message) {
+  const configured = Array.isArray(backend.providerExitCodes) ? backend.providerExitCodes : DEFAULT_PROVIDER_EXIT_CODES;
+  const codes = configured.filter((code) => typeof code === "number");
+  if (!codes.length)
+    return false;
+  const match = /exit code (-?\d+)/i.exec(message);
+  if (!match)
+    return false;
+  return codes.includes(Number(match[1]));
+}
+function matchesProviderPattern(backend, message) {
+  const configured = backend.providerFailurePatterns;
+  if (!Array.isArray(configured))
+    return false;
+  for (const pattern of configured) {
+    if (typeof pattern !== "string" || !pattern)
+      continue;
+    try {
+      if (new RegExp(pattern, "i").test(message))
+        return true;
+    } catch {}
   }
   return false;
 }

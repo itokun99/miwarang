@@ -151,6 +151,16 @@ Background runs carry the caller's thread/session identity (`omoThreadId`) along
 - `command` — any executable plus an argv array. Placeholders: `{{agent}}` and `{{cwd}}`. `promptInput` is `argument` (append the prompt as one argument) or `stdin` (default; write the prompt to stdin). Commands run without a shell; prompts are never interpolated into a command string.
 - `koma-sdk` — speaks Koma's SDK stdio adapter (`koma sdk serve`), a JSON Lines protocol (`hello`, `create`, `submit`, `state` events, `interrupt`, `detach`). Koma's headless `koma run` prints only session metadata, so the SDK adapter is the supported path. Koma owns its model and agent; Miwarang sends only the prompt, cwd, and policy (default `{ "plan": "forbid", "approval": "reject" }`).
 
+### Failure classification (which errors advance the chain)
+
+Only provider outages advance the `delegation` chain; anything else stops on that backend so a real task failure is not silently retried elsewhere. An error counts as a provider failure when any of these hold:
+
+- The message matches the built-in outage wording: quota, rate limit, usage limit, 5-hour/weekly limit, credits exhausted, insufficient quota/credits, too many requests, or 429. This applies to every backend type, `koma-sdk` included.
+- The reported exit code is in the backend's `providerExitCodes` (default `[429, 402, 403]`).
+- The message matches one of the backend's `providerFailurePatterns` — regular expressions evaluated case-insensitively, which is how a non-English harness can declare its own outage wording.
+
+Set these per backend in config, for example `"providerExitCodes": [429, 42]` or `"providerFailurePatterns": ["kuota habis", "limit tercapai"]`.
+
 ### Migrating from v0.8.x
 
 The v0.8 keys `routes`, `defaultRoute`, `defaultModels`, `pricePolicy`, `defaultBackend`, and `blockNativeTask`, and the `opencode-v2` backend type, were removed. Miwarang rejects configs containing them with a message naming the replacement. Move the preferred backend to the front of `delegation`, put per-harness agents on each backend, and delete route/model lists — the harnesses own model choice now.

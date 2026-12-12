@@ -12,6 +12,8 @@ export interface BackendConfig {
   promptInput?: "stdin" | "argument";
   timeoutMs?: number;
   policy?: { plan: string; approval: string };
+  providerExitCodes?: number[];
+  providerFailurePatterns?: string[];
   [key: string]: unknown;
 }
 
