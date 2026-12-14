@@ -1,5 +1,7 @@
 # Miwarang Delegate
 
+[![CI](https://github.com/itokun99/miwarang/actions/workflows/ci.yml/badge.svg)](https://github.com/itokun99/miwarang/actions/workflows/ci.yml)
+
 Miwarang is a unified, prompt-driven delegation tool. It hands a complete task prompt to configured second-orchestrator harnesses — OpenCode CLI, Command Code, Koma, or any command-line agent — while every harness keeps owning its model and agent. Miwarang never selects a model and never runs an agent itself.
 
 It ships in three shapes backed by one core: a Senpi/OMO extension, an OpenCode V2 plugin, Pi/OMP extensions, and a stdio MCP server that any MCP-speaking host (Claude Code, Cursor, OpenCode, …) can call.
@@ -11,6 +13,17 @@ One npm package, one command — the installer asks which host you use and wires
 ```sh
 npx miwarang init
 ```
+
+If anything looks wrong after installing, run the self-check:
+
+```sh
+npx miwarang doctor
+```
+
+It verifies the Bun runtime, the config file (with the init hint when the file is
+missing), each configured backend's binary on `PATH`, the delegation chain order,
+the run directory permissions, and which host artifacts are installed. It exits
+non-zero when a check fails, so it also works as a post-install smoke test.
 
 | You use | Installer does |
 |---|---|
@@ -29,6 +42,12 @@ npx miwarang init --target opencode --global
 npx miwarang init --target claude-code
 npx miwarang init --target mcp
 npx miwarang uninstall --target senpi
+```
+
+OpenCode users can skip the file copy and install the published plugin package instead, which OpenCode keeps updated on its own:
+
+```sh
+opencode plugin add miwarang-opencode-plugin
 ```
 
 Set `MIWARANG_CONFIG` to use a different config file; without it the extension and MCP server read `~/.config/miwarang/config.json`.
@@ -145,9 +164,19 @@ Background runs carry the caller's thread/session identity (`omoThreadId`) along
 
 ### Backend types
 
-- `opencode-cli` — runs `opencode run` (the supported glm-5.3-flashmation path per [opencode.ai/docs](https://opencode.ai/docs/cli)). The OpenCode harness supplies its configured model; Miwarang only passes the configured agent. The old experimental `opencode-v2` SDK backend was removed in v0.9.0.
+- `opencode-cli` — runs `opencode run` (the supported automation path per [opencode.ai/docs](https://opencode.ai/docs/cli)). The OpenCode harness supplies its configured model; Miwarang only passes the configured agent. The old experimental `opencode-v2` SDK backend was removed in v0.9.0.
 - `command` — any executable plus an argv array. Placeholders: `{{agent}}` and `{{cwd}}`. `promptInput` is `argument` (append the prompt as one argument) or `stdin` (default; write the prompt to stdin). Commands run without a shell; prompts are never interpolated into a command string.
 - `koma-sdk` — speaks Koma's SDK stdio adapter (`koma sdk serve`), a JSON Lines protocol (`hello`, `create`, `submit`, `state` events, `interrupt`, `detach`). Koma's headless `koma run` prints only session metadata, so the SDK adapter is the supported path. Koma owns its model and agent; Miwarang sends only the prompt, cwd, and policy (default `{ "plan": "forbid", "approval": "reject" }`).
+
+### Failure classification (which errors advance the chain)
+
+Only provider outages advance the `delegation` chain; anything else stops on that backend so a real task failure is not silently retried elsewhere. An error counts as a provider failure when any of these hold:
+
+- The message matches the built-in outage wording: quota, rate limit, usage limit, 5-hour/weekly limit, credits exhausted, insufficient quota/credits, too many requests, or 429. This applies to every backend type, `koma-sdk` included.
+- The reported exit code is in the backend's `providerExitCodes` (default `[429, 402, 403]`).
+- The message matches one of the backend's `providerFailurePatterns` — regular expressions evaluated case-insensitively, which is how a non-English harness can declare its own outage wording.
+
+Set these per backend in config, for example `"providerExitCodes": [429, 42]` or `"providerFailurePatterns": ["kuota habis", "limit tercapai"]`.
 
 ### Migrating from v0.8.x
 
@@ -166,7 +195,7 @@ The v0.8 keys `routes`, `defaultRoute`, `defaultModels`, `pricePolicy`, `default
 }
 ```
 
-Command Code print mode uses its built-in General agent unless the harness is configured otherwise. `--tools-enable agent,agent_output` lets General delegate to the agents registered in that Command Code installation. `--yolo` is required: print mode denies file writes and shell by default, so without it the harness cannot perform edits or run tools. With `--yolo`, commandcode glm-5.3-flash-approves every tool call — scope each delegation with an explicit `cwd` and prefer dedicated worktrees for risky edits.
+Command Code print mode uses its built-in General agent unless the harness is configured otherwise. `--tools-enable agent,agent_output` lets General delegate to the agents registered in that Command Code installation. `--yolo` is required: print mode denies file writes and shell by default, so without it the harness cannot perform edits or run tools. With `--yolo`, commandcode auto-approves every tool call — scope each delegation with an explicit `cwd` and prefer dedicated worktrees for risky edits.
 
 ## Tracking background runs
 

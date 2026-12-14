@@ -5,6 +5,7 @@
 // chain without the Senpi extension host.
 import { homedir } from "node:os";
 import { join } from "node:path";
+import pkg from "../package.json" with { type: "json" };
 import { loadConfig } from "./config.ts";
 import { createCommandBackend } from "./backends/command.ts";
 import { createKomaBackend } from "./backends/koma.ts";
@@ -20,8 +21,11 @@ const OPENCODE_DEFAULTS = {
   promptInput: "argument" as const,
 };
 
-const PROTOCOL_VERSION = "2024-11-05";
-const SERVER_INFO = { name: "miwarang", version: "0.9.2" };
+// Protocol versions this server speaks, newest first. A client asking for anything in
+// this list is answered with the same version; anything else gets the newest we support.
+const SUPPORTED_PROTOCOL_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+const PROTOCOL_VERSION = SUPPORTED_PROTOCOL_VERSIONS[0];
+const SERVER_INFO = { name: "miwarang", version: pkg.version };
 
 function createBackends(config: MiwarangConfig, store: RunStore): Record<string, BackendAdapter> {
   const backends: Record<string, BackendAdapter> = {};
@@ -114,8 +118,12 @@ async function main() {
 
   async function handleRequest(method: string, params: any): Promise<unknown> {
     if (method === "initialize") {
+      const requested = params?.protocolVersion;
+      const negotiated = SUPPORTED_PROTOCOL_VERSIONS.includes(requested)
+        ? requested
+        : PROTOCOL_VERSION;
       return {
-        protocolVersion: params?.protocolVersion ?? PROTOCOL_VERSION,
+        protocolVersion: negotiated,
         capabilities: { tools: {} },
         serverInfo: SERVER_INFO,
       };

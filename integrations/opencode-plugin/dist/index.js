@@ -1,11 +1,10 @@
-// @bun
 // integrations/opencode-plugin/index.ts
 import { Plugin } from "@opencode/plugin";
-import { homedir as homedir2 } from "os";
-import { join as join2 } from "path";
+import { homedir as homedir2 } from "node:os";
+import { join as join2 } from "node:path";
 
 // src/config.ts
-import { readFile } from "fs/promises";
+import { readFile } from "node:fs/promises";
 var BACKEND_TYPES = ["opencode-cli", "command", "koma-sdk"];
 var REMOVED_KEYS = [
   ["routes", "delegate by prompt instead; the delegation chain order lives in `delegation`"],
@@ -19,7 +18,16 @@ var LEGACY_BACKEND_TYPES = {
   "opencode-v2": "opencode-cli (OpenCode now runs through its CLI; the SDK backend was removed)"
 };
 async function loadConfig(path) {
-  const config = JSON.parse(await readFile(path, "utf8"));
+  let raw;
+  try {
+    raw = await readFile(path, "utf8");
+  } catch (error) {
+    if (error?.code === "ENOENT") {
+      throw new Error(`Miwarang config not found at ${path}. Run \`npx miwarang init\` to create one, ` + "or set MIWARANG_CONFIG to point at an existing config file.");
+    }
+    throw error;
+  }
+  const config = JSON.parse(raw);
   validateConfig(config);
   return config;
 }
@@ -84,13 +92,13 @@ function validateBackend(id, backend) {
 }
 
 // src/backends/command.ts
-import { spawn as spawnProcess } from "child_process";
+import { spawn as spawnProcess } from "node:child_process";
 
 // src/runs/store.ts
-import { randomUUID } from "crypto";
-import { mkdir, readFile as readFile2, rm, writeFile } from "fs/promises";
-import { homedir } from "os";
-import { join } from "path";
+import { randomUUID } from "node:crypto";
+import { mkdir, readFile as readFile2, rm, writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join } from "node:path";
 var RUN_ID_PATTERN = /^run_[0-9a-f-]{36}$/i;
 
 class RunStore {
@@ -146,7 +154,11 @@ function expandHome(path) {
 // src/redact.ts
 var SECRET_PATTERNS = [
   /(Bearer\s+)[^\s"'`]+/gi,
-  /((?:api[-_]?key|token|secret)\s*[:=]\s*)[^\s"'`]+/gi
+  /((?:api[-_]?key|token|secret)\s*[:=]\s*)[^\s"'`]+/gi,
+  /\b((?:sk|pk|rk)-)[A-Za-z0-9_-]{8,}/g,
+  /\b(gh[pousr]_)[A-Za-z0-9]{16,}/g,
+  /\b(xox[abprs]-)[A-Za-z0-9-]{10,}/g,
+  /\b(AKIA)[0-9A-Z]{16}/g
 ];
 function redactSecrets(text) {
   return SECRET_PATTERNS.reduce((value, pattern) => value.replace(pattern, "$1[redacted]"), String(text ?? ""));
@@ -439,7 +451,7 @@ function runResult(record) {
 }
 
 // src/backends/koma.ts
-import { spawn as spawnProcess2 } from "child_process";
+import { spawn as spawnProcess2 } from "node:child_process";
 var DEFAULT_TIMEOUT_MS = 10 * 60 * 1000;
 var HANDSHAKE_TIMEOUT_MS = 30 * 1000;
 var DEFAULT_ARGS = ["sdk", "serve"];
@@ -532,7 +544,7 @@ function createKomaBackend(config = {}, dependencies = {}) {
     session.completion = (async () => {
       try {
         const state = await session.connection.waitForTurn();
-        const text = assistantText(state, `koma run ${record.id}`);
+        const text = redactSecrets(assistantText(state, `koma run ${record.id}`));
         await runStore.update(record.id, {
           state: "completed",
           exitCode: 0,
@@ -826,6 +838,8 @@ function redact(text) {
 }
 
 // src/delegate-routing.ts
+var GENERIC_PROVIDER_PATTERN = /(?:quota|rate ?limit|usage limit|5-hour|weekly limit|credits exhausted|insufficient (?:quota|credits)|too many requests|429)/i;
+var DEFAULT_PROVIDER_EXIT_CODES = [429, 402, 403];
 async function executeDelegate(config, backends, request) {
   const { prompt, backend: backendOverride, mode, cwd } = request;
   if (typeof prompt !== "string" || !prompt) {
@@ -876,11 +890,33 @@ async function executeDelegate(config, backends, request) {
 }
 function isProviderFailure(backend, error) {
   const message = String(error?.message ?? error);
-  if (backend.type === "opencode-cli") {
-    return /OpenCode session \S+ (?:failed|returned no assistant text)/i.test(message) || /OpenCode API \S+ \S+ failed \(exit \d+\)/i.test(message) || /(?:quota|rate limit|usage limit|5-hour|weekly limit|credits exhausted|429)/i.test(message);
-  }
-  if (backend.type === "command") {
-    return /(?:quota|rate limit|usage limit|5-hour|weekly limit|credits exhausted|429)/i.test(message);
+  if (isProviderExitCode(backend, message))
+    return true;
+  if (matchesProviderPattern(backend, message))
+    return true;
+  return GENERIC_PROVIDER_PATTERN.test(message);
+}
+function isProviderExitCode(backend, message) {
+  const configured = Array.isArray(backend.providerExitCodes) ? backend.providerExitCodes : DEFAULT_PROVIDER_EXIT_CODES;
+  const codes = configured.filter((code) => typeof code === "number");
+  if (!codes.length)
+    return false;
+  const match = /exit code (-?\d+)/i.exec(message);
+  if (!match)
+    return false;
+  return codes.includes(Number(match[1]));
+}
+function matchesProviderPattern(backend, message) {
+  const configured = backend.providerFailurePatterns;
+  if (!Array.isArray(configured))
+    return false;
+  for (const pattern of configured) {
+    if (typeof pattern !== "string" || !pattern)
+      continue;
+    try {
+      if (new RegExp(pattern, "i").test(message))
+        return true;
+    } catch {}
   }
   return false;
 }

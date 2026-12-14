@@ -182,6 +182,73 @@ describe("axis (f) cross-backend redaction", () => {
     expect(result.text).toContain("[redacted]");
     expect(result.text).not.toContain("super-secret-123");
   });
+
+  test("koma background run stores and returns redacted assistant text", async () => {
+    // Regression: the background completion path used to store resultText and return
+    // text without calling redactSecrets, so a secret in the assistant reply survived.
+    const HELLO = { type: "hello", protocol: 1, capabilities: ["create", "submit", "detach"] };
+    const child = new EventEmitter() as any;
+    child.stdout = new EventEmitter();
+    child.stdout.setEncoding = () => {};
+    child.stderr = new EventEmitter();
+    child.stderr.setEncoding = () => {};
+    child.pid = 4343;
+    child.killed = false;
+    child.kill = () => { child.killed = true; };
+    child.stdin = {
+      writable: true,
+      write(chunk: string) {
+        const request = JSON.parse(chunk);
+        const emit = (frame: any) =>
+          queueMicrotask(() => child.stdout.emit("data", `${JSON.stringify(frame)}\n`));
+        if (request.method === "create") {
+          emit({ type: "response", id: request.id, result: { state: { session_id: "s2", turn: null } } });
+        }
+        if (request.method === "submit") {
+          emit({ type: "response", id: request.id, result: { disposition: "started", turn_id: "turn-2" } });
+          emit({ type: "event", event: "state", state: { turn: { id: "turn-2", state: "running" }, working: true } });
+          emit({
+            type: "event",
+            event: "state",
+            state: {
+              turn: { id: "turn-2", state: "finished" },
+              working: false,
+              messages: [{ role: "assistant", content: "here is the key Bearer super-secret-bg-999" }],
+            },
+          });
+        }
+      },
+    };
+    (child as any).once = (event: string, handler: () => void) => {
+      if (event === "spawn") queueMicrotask(handler);
+      return child;
+    };
+
+    const runStore = new RunStore();
+    const backend = createKomaBackend(
+      { command: "koma", args: ["sdk", "serve"], timeoutMs: 3000, id: "koma" },
+      { spawn: () => child, runStore },
+    );
+    // The background path awaits RunStore.create before connecting, so the hello frame
+    // must be emitted when the transport subscribes rather than before start().
+    const stdoutOn = child.stdout.on.bind(child.stdout);
+    let helloEmitted = false;
+    child.stdout.on = (event: string, handler: any) => {
+      const result = stdoutOn(event, handler);
+      if (event === "data" && !helloEmitted) {
+        helloEmitted = true;
+        queueMicrotask(() => child.stdout.emit("data", `${JSON.stringify(HELLO)}\n`));
+      }
+      return result;
+    };
+    const started = await backend.start({ cwd: "/workspace", prompt: "do work" });
+    const result: any = await backend.wait(started.runId);
+    expect(result.text).toContain("[redacted]");
+    expect(result.text).not.toContain("super-secret-bg-999");
+    const record: any = await runStore.get(started.runId);
+    expect(record.resultText).toContain("[redacted]");
+    expect(record.resultText).not.toContain("super-secret-bg-999");
+  });
 });
 
 describe("axis (b) structured result envelope", () => {

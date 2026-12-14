@@ -33,6 +33,7 @@ export default defineConfig({
             { text: "How delegation works", link: "/guide/quickstart" },
             { text: "MCP server", link: "/guide/mcp-server" },
             { text: "Agent skill", link: "/guide/skill" },
+            { text: "From claude-delegator", link: "/guide/from-claude-delegator" },
           ],
         },
       ],

@@ -7,6 +7,7 @@
   "scripts": {
     "check": "tsc --noEmit",
     "check:skill": "node scripts/check-skill.mjs",
+    "build:integrations": "bun scripts/build-integrations.mjs",
     "test": "bun test",
     "postinstall": "echo 'Run: npx miwarang init  (choose your host target)'",
     "docs:build": "node scripts/gen-release-pages.mjs && vitepress build website",

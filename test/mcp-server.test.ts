@@ -66,6 +66,17 @@ describe("miwarang MCP stdio server", () => {
     send({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2024-11-05" } });
     await until(() => frames.some((f) => f.id === 1));
     expect(frames.find((f) => f.id === 1).result.serverInfo.name).toBe("miwarang");
+    expect(frames.find((f) => f.id === 1)?.result.protocolVersion).toBe("2024-11-05");
+
+    // A client asking for the newest supported revision is answered with that revision.
+    send({ jsonrpc: "2.0", id: 11, method: "initialize", params: { protocolVersion: "2025-11-25" } });
+    await until(() => frames.some((f) => f.id === 11));
+    expect(frames.find((f) => f.id === 11)?.result.protocolVersion).toBe("2025-11-25");
+
+    // An unknown revision gets the newest we support, not an echo of the request.
+    send({ jsonrpc: "2.0", id: 12, method: "initialize", params: { protocolVersion: "1999-01-01" } });
+    await until(() => frames.some((f) => f.id === 12));
+    expect(frames.find((f) => f.id === 12)?.result.protocolVersion).toBe("2025-11-25");
 
     send({ jsonrpc: "2.0", id: 2, method: "tools/list" });
     await until(() => frames.some((f) => f.id === 2));

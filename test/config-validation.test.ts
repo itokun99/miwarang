@@ -106,4 +106,11 @@ describe("config v2 validation", () => {
     expect(() => validateConfigHelper([])).toThrow(/must be a JSON object/);
     expect(() => validateConfigHelper({})).toThrow(/backends object/);
   });
+
+  test("loadConfig explains a missing config file instead of leaking ENOENT", async () => {
+    const { loadConfig } = await import("../src/config.ts");
+    const missing = `/tmp/miwarang-missing-${Date.now()}.json`;
+    await expect(loadConfig(missing)).rejects.toThrow(/config not found/);
+    await expect(loadConfig(missing)).rejects.toThrow(/npx miwarang init/);
+  });
 });

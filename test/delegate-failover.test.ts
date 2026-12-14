@@ -164,3 +164,34 @@ describe("delegate backend failover", () => {
     expect(result.details).toMatchObject({ backend: "koma", fallback: true, fallbackIndex: 2 });
   });
 });
+
+describe("isProviderFailure classification", () => {
+  const command = { type: "command" as const, command: "x", args: [] };
+
+  test("a declared exit code counts as a provider failure", async () => {
+    const { isProviderFailure } = await import("../src/delegate-routing.ts");
+    expect(isProviderFailure(command, new Error("Configured command failed with exit code 429"))).toBe(true);
+    expect(isProviderFailure(command, new Error("Configured command failed with exit code 402"))).toBe(true);
+  });
+
+  test("an ordinary non-zero exit stays a task failure", async () => {
+    const { isProviderFailure } = await import("../src/delegate-routing.ts");
+    expect(isProviderFailure(command, new Error("Configured command failed with exit code 1: something broke"))).toBe(false);
+    expect(isProviderFailure(command, new Error("Configured command failed with exit code 2"))).toBe(false);
+  });
+
+  test("provider wording is matched regardless of backend type", async () => {
+    const { isProviderFailure } = await import("../src/delegate-routing.ts");
+    const koma = { type: "koma-sdk" as const };
+    expect(isProviderFailure(koma, new Error("koma turn failed: usage limit reached"))).toBe(true);
+    expect(isProviderFailure(koma, new Error("koma turn failed: file not found"))).toBe(false);
+  });
+
+  test("a backend can declare its own exit codes and message patterns", async () => {
+    const { isProviderFailure } = await import("../src/delegate-routing.ts");
+    const custom = { ...command, providerExitCodes: [77], providerFailurePatterns: ["kuota habis"] };
+    expect(isProviderFailure(custom, new Error("failed with exit code 77"))).toBe(true);
+    expect(isProviderFailure(custom, new Error("koma turn failed: kuota habis"))).toBe(true);
+    expect(isProviderFailure(custom, new Error("failed with exit code 3"))).toBe(false);
+  });
+});

@@ -1,6 +1,6 @@
 {
   "name": "miwarang-pi-extension",
-  "version": "0.9.3",
+  "version": "0.10.4",
   "type": "module",
   "description": "Miwarang delegation tool for Pi: one tool for delegate, wait, and cancel across configured harnesses.",
   "pi": {

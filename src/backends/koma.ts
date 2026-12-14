@@ -151,7 +151,7 @@ export function createKomaBackend(config: KomaConfig = {}, dependencies: KomaDep
     session.completion = (async () => {
       try {
         const state = await session.connection.waitForTurn();
-        const text = assistantText(state, `koma run ${record.id}`);
+        const text = redactSecrets(assistantText(state, `koma run ${record.id}`));
         await runStore.update(record.id, {
           state: "completed",
           exitCode: 0,

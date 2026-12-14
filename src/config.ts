@@ -12,6 +12,8 @@ export interface BackendConfig {
   promptInput?: "stdin" | "argument";
   timeoutMs?: number;
   policy?: { plan: string; approval: string };
+  providerExitCodes?: number[];
+  providerFailurePatterns?: string[];
   [key: string]: unknown;
 }
 
@@ -36,7 +38,19 @@ const LEGACY_BACKEND_TYPES: Record<string, string> = {
 };
 
 export async function loadConfig(path: string): Promise<MiwarangConfig> {
-  const config = JSON.parse(await readFile(path, "utf8")) as MiwarangConfig;
+  let raw: string;
+  try {
+    raw = await readFile(path, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === "ENOENT") {
+      throw new Error(
+        `Miwarang config not found at ${path}. Run \`npx miwarang init\` to create one, ` +
+          "or set MIWARANG_CONFIG to point at an existing config file.",
+      );
+    }
+    throw error;
+  }
+  const config = JSON.parse(raw) as MiwarangConfig;
   validateConfig(config);
   return config;
 }
