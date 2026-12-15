@@ -116,7 +116,7 @@ async function readJson(path: string): Promise<Record<string, any>> {
 
 async function installClaudeCode(global: boolean): Promise<string[]> {
   const entry = serverEntry();
-  const server = { command: entry.command, args: entry.args, env: { MIWARANG_CONFIG: "${MIWARANG_CONFIG}" } };
+  const server = { command: entry.command, args: entry.args };
   const updated: string[] = [];
   const targets = global
     ? [join(home(), ".claude", "claude.json")]
