@@ -105,6 +105,9 @@ function switchTab(state: UiState, tab: Tab): UiState {
 }
 
 function beginEdit(state: UiState): UiState {
+  if (state.tab === "Delegation") {
+    return { ...state, message: "Use J/K to reorder, a to add, d to remove" };
+  }
   const spec = currentSpec(state);
   if (!spec) return state;
   const value =
@@ -190,7 +193,9 @@ export function reduce(state: UiState, key: Key): { state: UiState; effects: Eff
   if (key.ctrl && key.name === "d") return next(move(state, 5));
   if (key.ctrl && key.name === "u") return next(move(state, -5));
 
-  switch (key.name) {
+  const name = key.shift && key.name.length === 1 ? key.name.toUpperCase() : key.name;
+  if (state.gPending && name !== "g") state = { ...state, gPending: false };
+  switch (name) {
     case "j": return next(move(state, 1));
     case "k": return next(move(state, -1));
     case "h": return next(state.pane === "form" ? { ...state, pane: "list" } : state);

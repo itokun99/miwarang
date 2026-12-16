@@ -35,6 +35,24 @@ describe("config-tui ui state", () => {
     expect(s.draft.delegation).toEqual(["commandcode", "opencode", "koma"]);
   });
 
+  test("J/K works when the terminal reports lowercase plus shift", async () => {
+    let s = createUiState(await load(), await load());
+    s = reduce(s, key("2")).state;
+    s = reduce(s, { ...key("j"), shift: true }).state;
+    expect(s.draft.delegation).toEqual(["commandcode", "opencode", "koma"]);
+    s = reduce(s, key("j")).state;
+    s = reduce(s, { ...key("k"), shift: true }).state;
+    expect(s.draft.delegation).toEqual(["opencode", "commandcode", "koma"]);
+  });
+
+  test("Enter on the Delegation tab does not open a backend field editor", async () => {
+    let s = createUiState(await load(), await load());
+    s = reduce(s, key("2")).state;
+    s = reduce(s, key("enter")).state;
+    expect(s.editing).toBe(false);
+    expect(s.message).toContain("J/K");
+  });
+
   test("editing a field parses by kind and blocks bad values", async () => {
     let s = createUiState(await load(), await load());
     s = reduce(s, key("l")).state;
@@ -57,6 +75,19 @@ describe("config-tui ui state", () => {
     expect(s.draft.backends.opencode.timeoutMs).toBe(900000);
     s = reduce(s, key("escape")).state;
     expect(s.editing).toBe(false);
+  });
+
+  test("a stale g prefix is cleared by any other key", async () => {
+    let s = createUiState(await load(), await load());
+    s = reduce(s, key("j")).state;
+    s = reduce(s, key("j")).state;
+    s = reduce(s, key("g")).state;
+    s = reduce(s, key("k")).state;
+    expect(s.backendIndex).toBe(1);
+    s = reduce(s, key("g")).state;
+    expect(s.backendIndex).toBe(1);
+    s = reduce(s, key("g")).state;
+    expect(s.backendIndex).toBe(0);
   });
 
   test("help lists every group and the core bindings", () => {
