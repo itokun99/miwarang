@@ -4,6 +4,10 @@ The default config path is `~/.config/miwarang/config.json`. Set
 `MIWARANG_CONFIG` to load a different file. An invalid config fails the
 extension load.
 
+Edit it interactively with `miwarang config` (see
+[Editing the config in a terminal](../guide/config-tui.md)), or validate it
+with `miwarang config --check`.
+
 Configuration has three top-level parts:
 
 - `backends` — map of backend id to its config.

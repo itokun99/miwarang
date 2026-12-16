@@ -254,12 +254,23 @@ async function main(argv: string[]): Promise<void> {
     return;
   }
 
+  if (command === "config" || command === "stack") {
+    const { runConfigCommand } = await import("./config-tui/index.ts");
+    const code = await runConfigCommand(args.slice(1));
+    if (code) process.exit(code);
+    return;
+  }
+
   console.log(`Miwarang installer.
 
 Usage:
   miwarang init [--target senpi|pi|opencode|claude-code|mcp] [--global]
   miwarang uninstall --target <same> [--global]
   miwarang doctor          # check runtime, config, backends, run dir, hosts
+  miwarang config          # edit the config in a TUI (alias: stack)
+  miwarang config --check  # validate only, exit 1 on failure
+  miwarang config --json   # print the effective config
+  miwarang config --edit   # open $EDITOR, then validate
 `);
 }
 

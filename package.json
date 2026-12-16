@@ -35,5 +35,8 @@
     "scripts/check-skill.mjs",
     "config.example.json",
     "extension.js"
-  ]
+  ],
+  "optionalDependencies": {
+    "@opentui/core": "^0.9.18"
+  }
 }
