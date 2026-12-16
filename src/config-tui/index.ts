@@ -23,7 +23,7 @@ export async function runConfigCommand(argv: string[], deps: { load: typeof load
   const onDisk = await deps.load(path);
 
   if (opts.edit) {
-    const { openEditorFor } = await import("./app.ts");
+    const { openEditorFor } = await import("./app.tsx");
     openEditorFor(path);
     const after = await deps.load(path);
     if (!after) {
@@ -61,6 +61,6 @@ export async function runConfigCommand(argv: string[], deps: { load: typeof load
     }
   }
 
-  const { runConfigUi } = await import("./app.ts");
+  const { runConfigUi } = await import("./app.tsx");
   return runConfigUi(path);
 }

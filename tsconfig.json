@@ -16,7 +16,9 @@
     "resolveJsonModule": true,
     "forceConsistentCasingInFileNames": true,
     "lib": ["ES2022"],
+    "jsx": "preserve",
+    "jsxImportSource": "@opentui/solid",
     "types": ["bun-types"]
   },
-  "include": ["src/**/*.ts"]
+  "include": ["src/**/*.ts", "src/**/*.tsx"]
 }
