@@ -418,7 +418,7 @@ import { spawn as spawnProcess } from "node:child_process";
 
 // src/runs/store.ts
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile as readFile2, rm, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile as readFile2, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 var RUN_ID_PATTERN = /^run_[0-9a-f-]{36}$/i;
@@ -451,6 +451,25 @@ class RunStore {
     const record = { ...current, ...values, id };
     await this.write(record);
     return record;
+  }
+  async list() {
+    let entries;
+    try {
+      entries = await readdir(this.directory);
+    } catch (error) {
+      if (error.code === "ENOENT")
+        return [];
+      throw error;
+    }
+    const records = [];
+    for (const entry of entries) {
+      if (!entry.endsWith(".json"))
+        continue;
+      try {
+        records.push(JSON.parse(await readFile2(join(this.directory, entry), "utf8")));
+      } catch {}
+    }
+    return records;
   }
   async remove(id) {
     await rm(this.pathFor(id), { force: true });
@@ -516,6 +535,24 @@ function drain() {
 var MAX_CAPTURE_BYTES = 1024 * 1024;
 var CANCEL_GRACE_MS = 3000;
 var CANCEL_ESCALATION_SIGNAL = "SIGKILL";
+var TERMINAL_STATES = new Set(["completed", "failed", "cancelled"]);
+var PID_POLL_MS = 100;
+function isNonTerminal(state) {
+  return typeof state === "string" && !TERMINAL_STATES.has(state);
+}
+function pidAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error.code === "EPERM";
+  }
+}
+async function waitForPidExit(pid) {
+  while (pidAlive(pid)) {
+    await new Promise((resolve) => setTimeout(resolve, PID_POLL_MS));
+  }
+}
 function buildCommandInvocation(config, request) {
   if (typeof config.command !== "string" || !config.command) {
     throw new Error("Command backend must define a command");
@@ -612,9 +649,15 @@ function createCommandBackend(config, dependencies = {}) {
       windowsHide: true
     });
     const completed = captureChild(child, invocation.input, request.onUpdate);
+    let markSpawned;
+    const spawned = new Promise((resolve) => {
+      markSpawned = resolve;
+    });
     const run = { child, cancelRequested: false };
     active.set(record.id, run);
     run.completion = completed.then(async (result) => {
+      await spawned;
+      run.settled = true;
       const state = run.cancelRequested ? "cancelled" : result.exitCode === 0 ? "completed" : "failed";
       const updated = await runStore.update(record.id, {
         state,
@@ -627,6 +670,7 @@ function createCommandBackend(config, dependencies = {}) {
       active.delete(record.id);
       return updated;
     }).catch(async (error) => {
+      run.settled = true;
       active.delete(record.id);
       await runStore.update(record.id, {
         state: "failed",
@@ -638,10 +682,12 @@ function createCommandBackend(config, dependencies = {}) {
     try {
       await waitForSpawn(child);
       await runStore.update(record.id, { state: "running", pid: child.pid });
+      markSpawned();
       if (child.unref)
         child.unref();
       return { runId: record.id, state: "running" };
     } catch (error) {
+      markSpawned();
       run.cancelRequested = true;
       await run.completion.catch(() => {});
       throw new Error(`Could not start configured command: ${redactSecrets(error.message)}`);
@@ -649,13 +695,29 @@ function createCommandBackend(config, dependencies = {}) {
   }
   async function wait(runId) {
     const run = active.get(runId);
-    if (run) {
+    if (run && !run.settled) {
       const record = await run.completion;
       return runResult(record);
     }
-    const record = await runStore.get(runId);
+    let record = await runStore.get(runId);
     if (!record)
       throw new Error(`No command run found for ID ${runId}`);
+    const pid = typeof record.pid === "number" ? record.pid : undefined;
+    if (pid !== undefined && isNonTerminal(record.state)) {
+      if (pidAlive(pid)) {
+        await waitForPidExit(pid);
+        record = await runStore.get(runId) ?? record;
+      }
+      if (isNonTerminal(record.state)) {
+        const lastState = record.state;
+        record = await runStore.update(runId, {
+          state: "failed",
+          lastState,
+          errorText: `Process ${pid} exited while the server was not attached`,
+          finishedAt: new Date().toISOString()
+        });
+      }
+    }
     return runResult(record);
   }
   async function cancel(runId) {
@@ -787,6 +849,7 @@ function runResult(record) {
     runId: record.id,
     ...typeof record.sessionId === "string" ? { sessionId: record.sessionId } : {},
     state: record.state,
+    ...typeof record.lastState === "string" ? { lastState: record.lastState } : {},
     text: redactSecrets(record.resultText ?? ""),
     error: redactSecrets(record.errorText ?? ""),
     exitCode: record.exitCode,
@@ -1314,9 +1377,9 @@ function buildEnvelope({
 }
 
 // src/watch.ts
-var TERMINAL_STATES = new Set(["completed", "failed", "cancelled"]);
+var TERMINAL_STATES2 = new Set(["completed", "failed", "cancelled"]);
 function isTerminalState(state) {
-  return TERMINAL_STATES.has(state);
+  return TERMINAL_STATES2.has(state);
 }
 function createRunTracker({
   readCommandState = async () => {

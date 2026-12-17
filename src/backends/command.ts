@@ -8,6 +8,27 @@ const MAX_CAPTURE_BYTES = 1024 * 1024;
 // long, SIGKILL ends it so cancel() can return a terminal state.
 const CANCEL_GRACE_MS = 3000;
 const CANCEL_ESCALATION_SIGNAL = "SIGKILL";
+const TERMINAL_STATES = new Set(["completed", "failed", "cancelled"]);
+const PID_POLL_MS = 100;
+
+function isNonTerminal(state: unknown): boolean {
+  return typeof state === "string" && !TERMINAL_STATES.has(state);
+}
+
+function pidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+async function waitForPidExit(pid: number): Promise<void> {
+  while (pidAlive(pid)) {
+    await new Promise((resolve) => setTimeout(resolve, PID_POLL_MS));
+  }
+}
 
 export interface CommandConfig {
   command: string;
@@ -103,6 +124,7 @@ interface CommandDependencies {
 interface ActiveRun {
   child: ReturnType<typeof spawnProcess>;
   cancelRequested: boolean;
+  settled?: boolean;
   completion: Promise<Record<string, unknown>>;
 }
 
@@ -160,11 +182,17 @@ export function createCommandBackend(
       windowsHide: true,
     });
     const completed = captureChild(child, invocation.input, request.onUpdate);
+    let markSpawned!: () => void;
+    const spawned = new Promise<void>((resolve) => {
+      markSpawned = resolve;
+    });
     const run = { child, cancelRequested: false } as ActiveRun;
     active.set(record.id, run);
 
     run.completion = completed
       .then(async (result) => {
+        await spawned;
+        run.settled = true;
         const state = run.cancelRequested
           ? "cancelled"
           : result.exitCode === 0
@@ -182,6 +210,7 @@ export function createCommandBackend(
         return updated as Record<string, any>;
       })
       .catch(async (error: NodeJS.ErrnoException) => {
+        run.settled = true;
         active.delete(record.id);
         await runStore.update(record.id, {
           state: "failed",
@@ -194,9 +223,11 @@ export function createCommandBackend(
     try {
       await waitForSpawn(child);
       await runStore.update(record.id, { state: "running", pid: child.pid });
+      markSpawned();
       if (child.unref) child.unref();
       return { runId: record.id, state: "running" };
     } catch (error) {
+      markSpawned();
       run.cancelRequested = true;
       await run.completion.catch(() => {});
       throw new Error(`Could not start configured command: ${redactSecrets((error as Error).message)}`);
@@ -205,12 +236,28 @@ export function createCommandBackend(
 
   async function wait(runId: string) {
     const run = active.get(runId);
-    if (run) {
+    if (run && !run.settled) {
       const record = await run.completion;
       return runResult(record as Record<string, any>);
     }
-    const record = await runStore.get(runId);
+    let record = await runStore.get(runId);
     if (!record) throw new Error(`No command run found for ID ${runId}`);
+    const pid = typeof record.pid === "number" ? record.pid : undefined;
+    if (pid !== undefined && isNonTerminal(record.state)) {
+      if (pidAlive(pid)) {
+        await waitForPidExit(pid);
+        record = (await runStore.get(runId)) ?? record;
+      }
+      if (isNonTerminal(record.state)) {
+        const lastState = record.state as string;
+        record = await runStore.update(runId, {
+          state: "failed",
+          lastState,
+          errorText: `Process ${pid} exited while the server was not attached`,
+          finishedAt: new Date().toISOString(),
+        });
+      }
+    }
     return runResult(record as Record<string, any>);
   }
 
@@ -354,6 +401,7 @@ function runResult(record: Record<string, any>) {
     runId: record.id,
     ...(typeof record.sessionId === "string" ? { sessionId: record.sessionId } : {}),
     state: record.state,
+    ...(typeof record.lastState === "string" ? { lastState: record.lastState } : {}),
     text: redactSecrets(record.resultText ?? ""),
     error: redactSecrets(record.errorText ?? ""),
     exitCode: record.exitCode,

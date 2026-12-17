@@ -136,6 +136,23 @@ async function main() {
   const configPath = process.env.MIWARANG_CONFIG ?? join(homedir(), ".config/miwarang/config.json");
   const config = await loadConfig(configPath);
   const store = new RunStore({ directory: config.runsDirectory });
+  for (const record of await store.list()) {
+    if (typeof record.pid === "number" && !["completed", "failed", "cancelled"].includes(record.state as string)) {
+      let alive = true;
+      try {
+        process.kill(record.pid, 0);
+      } catch (error) {
+        alive = (error as NodeJS.ErrnoException).code === "EPERM";
+      }
+      if (!alive) {
+        await store.update(record.id, {
+          state: "failed",
+          lastState: record.state,
+          finishedAt: new Date().toISOString(),
+        });
+      }
+    }
+  }
   const tracker = createRunTracker({
     readCommandState: async (id) => (await store.get(id))?.state as string | undefined,
   });

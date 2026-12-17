@@ -62,9 +62,11 @@ function frame(frames: Frame[], id: number): Frame {
 async function makeConfig(extra: Record<string, unknown> = {}) {
   const dir = await mkdtemp(join(tmpdir(), "miwarang-mcp-"));
   const configPath = join(dir, "config.json");
+  const runsDirectory = extra.runsDirectory ?? join(dir, "runs");
   await writeFile(
     configPath,
     JSON.stringify({
+      runsDirectory,
       backends: {
         echo: { type: "command", command: "echo", args: ["MCP_OK"], promptInput: "argument", timeoutMs: 5000 },
         noisy: {
@@ -245,4 +247,44 @@ describe("miwarang MCP stdio server", () => {
     expect(progress.every((f) => f.params.progressToken === "tok-123")).toBe(true);
     child.kill("SIGTERM");
   }, 15000);
+  test("re-attaches to a background run after server restart and fails a dead pid", async () => {
+    const configPath = await makeConfig({
+      backends: {
+        sleeper: {
+          type: "command",
+          command: process.execPath,
+          args: ["-e", "setTimeout(() => {}, 800)"],
+          promptInput: "argument",
+          timeoutMs: 10000,
+        },
+      },
+      delegation: ["sleeper"],
+    });
+    const first = startServer(configPath);
+    first.send({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "miwarang_delegate", arguments: { prompt: "hi", mode: "background" } } });
+    await until(() => first.frames.some((f) => f.id === 1));
+    const details = first.frames[0].result.content[0].text;
+    const runId = JSON.parse(details.slice(details.indexOf("{"))).runId;
+    const { readFileSync } = await import("node:fs");
+    const { join: pathJoin } = await import("node:path");
+    const { tmpdir } = await import("node:os");
+    const dir = JSON.parse(readFileSync(configPath, "utf8")).runsDirectory;
+    await until(() => {
+      try {
+        return typeof JSON.parse(readFileSync(pathJoin(dir, `${runId}.json`), "utf8")).pid === "number";
+      } catch {
+        return false;
+      }
+    }, 5000);
+    first.child.kill("SIGKILL");
+    await new Promise((resolve) => first.child.once("exit", resolve));
+    await new Promise((resolve) => setTimeout(resolve, 900));
+    const second = startServer(configPath);
+    second.send({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "miwarang_wait", arguments: { runId } } });
+    await until(() => second.frames.some((f) => f.id === 2), 10000);
+    const body = JSON.parse(second.frames.find((f) => f.id === 2).result.content[0].text.slice(second.frames.find((f) => f.id === 2).result.content[0].text.indexOf("{")));
+    expect(body.state).toBe("failed");
+    expect(body.lastState).toBe("running");
+    second.child.kill("SIGTERM");
+  }, 30000);
 });
