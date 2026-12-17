@@ -328,6 +328,7 @@ function commandFailure(result: CaptureResult): string {
 function runResult(record: Record<string, any>) {
   return {
     runId: record.id,
+    ...(typeof record.sessionId === "string" ? { sessionId: record.sessionId } : {}),
     state: record.state,
     text: redactSecrets(record.resultText ?? ""),
     error: redactSecrets(record.errorText ?? ""),

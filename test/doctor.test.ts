@@ -1,15 +1,26 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtemp, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
+
+const originalPath = process.env.PATH ?? "";
 
 async function withHome(configBody: unknown | null) {
   const dir = await mkdtemp(join(tmpdir(), "miwarang-doctor-"));
+  const bin = join(dir, "bin");
+  await mkdir(bin, { recursive: true });
   const configPath = join(dir, "config.json");
   if (configBody !== null) await writeFile(configPath, JSON.stringify(configBody));
   process.env.MIWARANG_HOME = dir;
   process.env.MIWARANG_CONFIG = configPath;
-  return { dir, configPath };
+  process.env.PATH = `${bin}${delimiter}${originalPath}`;
+  return { dir, bin, configPath };
+}
+
+async function fakeBinary(bin: string, name: string) {
+  const path = join(bin, name);
+  await writeFile(path, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  return path;
 }
 
 describe("miwarang doctor", () => {
@@ -52,5 +63,37 @@ describe("miwarang doctor", () => {
     expect(report.checks.find((c) => c.name === "delegation chain")?.status).toBe("ok");
     expect(report.checks.find((c) => c.name === "backend echo")?.status).toBe("ok");
     expect(formatDoctorReport(report)).toContain("delegation chain: echo");
+  });
+
+  test("warns when the nc alias resolves to netcat instead of nanocode", async () => {
+    const { runDoctor } = await import("../src/doctor.ts");
+    const { bin } = await withHome({
+      backends: {
+        ncbackend: { type: "command", command: "nc", args: ["-l"], promptInput: "argument", timeoutMs: 1000 },
+      },
+      delegation: ["ncbackend"],
+    });
+    await fakeBinary(bin, "nc");
+    const report = await runDoctor();
+    const backend = report.checks.find((c) => c.name === "backend ncbackend");
+    expect(backend?.status).toBe("warn");
+    expect(backend?.detail).toContain("netcat");
+    expect(backend?.detail).toContain("NANOCODE_NC=0");
+  });
+
+  test("accepts nc when the resolved binary is nanocode", async () => {
+    const { runDoctor } = await import("../src/doctor.ts");
+    const { bin } = await withHome({
+      backends: {
+        ncbackend: { type: "command", command: "nc", args: [], promptInput: "argument", timeoutMs: 1000 },
+      },
+      delegation: ["ncbackend"],
+    });
+    await mkdir(join(bin, "nanocode"), { recursive: true });
+    await fakeBinary(join(bin, "nanocode"), "nc");
+    process.env.PATH = `${join(bin, "nanocode")}${delimiter}${process.env.PATH}`;
+    const report = await runDoctor();
+    const backend = report.checks.find((c) => c.name === "backend ncbackend");
+    expect(backend?.status).toBe("ok");
   });
 });

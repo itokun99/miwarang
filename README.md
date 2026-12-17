@@ -6,6 +6,16 @@ Miwarang is a unified, prompt-driven delegation tool. It hands a complete task p
 
 It ships in three shapes backed by one core: a Senpi/OMO extension, an OpenCode V2 plugin, Pi/OMP extensions, and a stdio MCP server that any MCP-speaking host (Claude Code, Cursor, OpenCode, …) can call.
 
+## Why one primary harness
+
+Most agent setups drift toward *harness hopping*: switch to Claude Code for Claude, to Codex CLI for GPT, back again for a sub-agent. Each switch costs context, changes the tool schema and the execution loop, and adds configuration friction. Miwarang takes the other side of that trade: you keep one primary harness, and it orchestrates the work.
+
+- **Harness and model are separate concerns.** Miwarang locks in no global model. Each harness keeps owning its model choice, its sub-agent routing, and the plugins or extensions installed in it.
+- **Context stays consistent across delegations.** Because the primary harness does not change mid-flow, tool definitions, execution state, and context carry over between delegated tasks. Per-task and per-sub-agent model choice still follows each harness's capabilities and the user's own gateway or router.
+- **The prompt is the contract.** There are no routes and no model lists: a delegation is a complete prompt handed to the next backend in the chain, and the harness decides how to execute it.
+
+Multi-harness orchestrators such as [T3 Code](https://t3.codes/) and [Orca](https://orca.dev/) solve a different problem: running many CLIs or worktrees in parallel. Miwarang focuses on smooth delegation inside one primary harness, with model autonomy left to each harness.
+
 ## Install
 
 One npm package, one command — the installer asks which host you use and wires the right artifact:
@@ -196,6 +206,24 @@ The v0.8 keys `routes`, `defaultRoute`, `defaultModels`, `pricePolicy`, `default
 ```
 
 Command Code print mode uses its built-in General agent unless the harness is configured otherwise. `--tools-enable agent,agent_output` lets General delegate to the agents registered in that Command Code installation. `--yolo` is required: print mode denies file writes and shell by default, so without it the harness cannot perform edits or run tools. With `--yolo`, commandcode auto-approves every tool call — scope each delegation with an explicit `cwd` and prefer dedicated worktrees for risky edits.
+
+### Nanocode recipe
+
+[Nanocode](https://github.com/nanocodexyz/nanocode) (`nc`) is a durable agent harness with native Codex, Claude, and Antigravity backends. It is not an orchestrator for other harnesses and it exposes no MCP server, so Miwarang drives it as a `command` backend: Miwarang stays the MCP server, `nc` is the process it spawns.
+
+```json
+"nanocode": {
+  "type": "command",
+  "command": "nanocode",
+  "args": ["exec", "--harness", "claude"],
+  "promptInput": "argument",
+  "timeoutMs": 900000
+}
+```
+
+- Use `nanocode` as the command, not the `nc` alias: on macOS `nc` is BSD netcat. `miwarang doctor` warns when a backend's `nc` resolves to netcat; set `NANOCODE_NC=0` to drop the alias.
+- Nanocode owns its model, thinking level, and tier (`--model`, `--thinking`, `--tier`, or `nc default ...`): Miwarang never passes them. Put any flag you want in the backend's `args` yourself.
+- Verify the exact subcommand flags with `nc --help` on the installed version before relying on them; the recipe above is the shape, not a pinned CLI contract.
 
 ## Tracking background runs
 

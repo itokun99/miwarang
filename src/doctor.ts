@@ -48,6 +48,14 @@ async function which(binary: string): Promise<string | undefined> {
   }
 }
 
+// `nc` is also BSD netcat on macOS. A backend configured with the bare `nc` command is
+// almost always meant to be Nanocode, so warn with the fix instead of silently running netcat.
+function ncCollisionDetail(binary: string, found: string): string | undefined {
+  if (binary !== "nc") return undefined;
+  if (/(^|\/)nanocode$/.test(found) || found.includes("nanocode")) return undefined;
+  return `${binary} resolves to ${found} - that is likely netcat, not Nanocode. Use \`nanocode\` or set NANOCODE_NC=0 to drop the nc alias.`;
+}
+
 export async function runDoctor(): Promise<DoctorReport> {
   const checks: DoctorCheck[] = [];
 
@@ -94,10 +102,11 @@ export async function runDoctor(): Promise<DoctorReport> {
       continue;
     }
     const found = await which(binary);
+    const collision = found ? ncCollisionDetail(binary, found) : undefined;
     checks.push({
       name: `backend ${id}`,
-      status: found ? "ok" : "fail",
-      detail: found ? `${binary} at ${found} (type ${backend.type})` : `${binary} not found on PATH (type ${backend.type})`,
+      status: collision ? "warn" : found ? "ok" : "fail",
+      detail: collision ?? (found ? `${binary} at ${found} (type ${backend.type})` : `${binary} not found on PATH (type ${backend.type})`),
     });
   }
 
