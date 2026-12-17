@@ -12,6 +12,7 @@ const CANCEL_ESCALATION_SIGNAL = "SIGKILL";
 export interface CommandConfig {
   command: string;
   args: string[];
+  resumeArgs?: string[];
   promptInput?: string;
   timeoutMs?: number;
   id?: string;
@@ -24,6 +25,7 @@ export interface CommandRequest {
   agent?: string;
   cwd?: string;
   hand?: string;
+  resumeSessionId?: string;
   onUpdate?: (delta: string) => void;
   signal?: AbortSignal;
 }
@@ -53,6 +55,13 @@ export function buildCommandInvocation(config: CommandConfig, request: CommandRe
   if (typeof request.prompt !== "string" || !request.prompt) {
     throw new Error("Delegated task prompt must be a non-empty string");
   }
+  let template = config.args;
+  if (request.resumeSessionId !== undefined) {
+    if (!Array.isArray(config.resumeArgs) || config.resumeArgs.some((arg) => typeof arg !== "string")) {
+      throw new Error(`Backend ${config.id ?? config.command} cannot resume: resumeArgs is not configured`);
+    }
+    template = config.resumeArgs;
+  }
 
   const promptInput = config.promptInput ?? "stdin";
   if (promptInput !== "stdin" && promptInput !== "argument") {
@@ -63,9 +72,10 @@ export function buildCommandInvocation(config: CommandConfig, request: CommandRe
     agent: request.agent ?? config.agent,
     cwd: request.cwd,
     hand: request.hand,
+    sessionId: request.resumeSessionId,
   };
-  const args = config.args.map((arg) =>
-    arg.replace(/\{\{(agent|cwd|hand)\}\}/g, (_match: string, key: string) => {
+  const args = template.map((arg) =>
+    arg.replace(/\{\{(agent|cwd|hand|sessionId)\}\}/g, (_match: string, key: string) => {
       const value = values[key];
       if (typeof value !== "string") {
         throw new Error(`Command argument requires the ${key} value`);

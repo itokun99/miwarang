@@ -148,6 +148,15 @@ export function setupExtension(
             "Optional remote execution target. Requires a backend that declares the hand capability.",
         }),
       ),
+      resume: Type.Optional(
+        Type.Boolean({
+          description:
+            "Optional. Continue the stored session given in sessionId as a new turn; requires backend resumeArgs.",
+        }),
+      ),
+      sessionId: Type.Optional(
+        Type.String({ description: "Optional stored session ID to resume when resume is true." }),
+      ),
     }),
     async execute(
       _toolCallId: string,
@@ -157,6 +166,8 @@ export function setupExtension(
         backend?: string;
         cwd?: string;
         hand?: string;
+        resume?: boolean;
+        sessionId?: string;
       },
       _signal: unknown,
       onUpdate: unknown,
@@ -169,6 +180,8 @@ export function setupExtension(
           mode: params.mode,
           backend: params.backend,
           hand: params.hand,
+          resume: params.resume,
+          sessionId: params.sessionId,
           onUpdate:
             typeof onUpdate === "function"
               ? (onUpdate as (delta: string) => void)

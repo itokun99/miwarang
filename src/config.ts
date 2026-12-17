@@ -8,6 +8,7 @@ export interface BackendConfig {
   type: BackendType;
   command?: string;
   args?: string[];
+  resumeArgs?: string[];
   agent?: string;
   capabilities?: string[];
   promptInput?: "stdin" | "argument";
@@ -130,6 +131,12 @@ function validateBackend(id: string, backend: BackendConfig): void {
     backend.args.some((arg) => typeof arg !== "string")
   ) {
     throw new Error(`Backend ${id} args must be a string array`);
+  }
+  if (
+    backend.resumeArgs !== undefined &&
+    (!Array.isArray(backend.resumeArgs) || backend.resumeArgs.some((arg) => typeof arg !== "string"))
+  ) {
+    throw new Error(`Backend ${id} resumeArgs must be a string array`);
   }
   if (
     backend.promptInput !== undefined &&

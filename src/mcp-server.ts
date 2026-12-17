@@ -72,6 +72,8 @@ const TOOLS = [
         backend: { type: "string", description: "Optional harness override. Omit to follow the configured delegation chain." },
         cwd: { type: "string", description: "Optional absolute project directory. Omit to inherit the server's working directory." },
         hand: { type: "string", description: "Optional remote execution target. Requires a backend that declares the hand capability." },
+        resume: { type: "boolean", description: "Optional. Continue the stored session given in sessionId as a new turn; requires backend resumeArgs." },
+        sessionId: { type: "string", description: "Optional stored session ID to resume when resume is true." },
         output_contract: OUTPUT_CONTRACT_PROPERTY,
       },
       required: ["prompt"],

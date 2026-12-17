@@ -405,6 +405,9 @@ function validateBackend(id, backend) {
   if (!Array.isArray(backend.args) || backend.args.some((arg) => typeof arg !== "string")) {
     throw new Error(`Backend ${id} args must be a string array`);
   }
+  if (backend.resumeArgs !== undefined && (!Array.isArray(backend.resumeArgs) || backend.resumeArgs.some((arg) => typeof arg !== "string"))) {
+    throw new Error(`Backend ${id} resumeArgs must be a string array`);
+  }
   if (backend.promptInput !== undefined && backend.promptInput !== "stdin" && backend.promptInput !== "argument") {
     throw new Error(`Backend ${id} promptInput must be stdin or argument`);
   }
@@ -523,6 +526,13 @@ function buildCommandInvocation(config, request) {
   if (typeof request.prompt !== "string" || !request.prompt) {
     throw new Error("Delegated task prompt must be a non-empty string");
   }
+  let template = config.args;
+  if (request.resumeSessionId !== undefined) {
+    if (!Array.isArray(config.resumeArgs) || config.resumeArgs.some((arg) => typeof arg !== "string")) {
+      throw new Error(`Backend ${config.id ?? config.command} cannot resume: resumeArgs is not configured`);
+    }
+    template = config.resumeArgs;
+  }
   const promptInput = config.promptInput ?? "stdin";
   if (promptInput !== "stdin" && promptInput !== "argument") {
     throw new Error("Command backend promptInput must be stdin or argument");
@@ -530,9 +540,10 @@ function buildCommandInvocation(config, request) {
   const values = {
     agent: request.agent ?? config.agent,
     cwd: request.cwd,
-    hand: request.hand
+    hand: request.hand,
+    sessionId: request.resumeSessionId
   };
-  const args = config.args.map((arg) => arg.replace(/\{\{(agent|cwd|hand)\}\}/g, (_match, key) => {
+  const args = template.map((arg) => arg.replace(/\{\{(agent|cwd|hand|sessionId)\}\}/g, (_match, key) => {
     const value = values[key];
     if (typeof value !== "string") {
       throw new Error(`Command argument requires the ${key} value`);
@@ -1174,9 +1185,17 @@ function redact(text) {
 var GENERIC_PROVIDER_PATTERN = /(?:quota|rate ?limit|usage limit|5-hour|weekly limit|credits exhausted|insufficient (?:quota|credits)|too many requests|429)/i;
 var DEFAULT_PROVIDER_EXIT_CODES = [429, 402, 403];
 async function executeDelegate(config, backends, request) {
-  const { prompt, backend: backendOverride, mode, cwd, signal, hand } = request;
+  const { prompt, backend: backendOverride, mode, cwd, signal, hand, resume, sessionId } = request;
   if (typeof prompt !== "string" || !prompt) {
     throw new Error("Delegated task prompt must be a non-empty string");
+  }
+  if (resume) {
+    if (typeof sessionId !== "string" || !sessionId) {
+      throw new Error("resume: true requires a sessionId from a previous delegation");
+    }
+    if (backendOverride !== undefined && !config.backends?.[backendOverride]?.resumeArgs) {
+      throw new Error(`Backend ${backendOverride} does not support resume (no resumeArgs configured)`);
+    }
   }
   const chain = backendOverride !== undefined ? [backendOverride] : config.delegation;
   if (backendOverride !== undefined && !config.backends?.[backendOverride]) {
@@ -1205,11 +1224,15 @@ async function executeDelegate(config, backends, request) {
       index,
       ...backend.agent !== undefined ? { agent: backend.agent } : {}
     };
+    if (resume && !Array.isArray(backend.resumeArgs)) {
+      throw new Error(`Backend ${backendId} does not support resume (no resumeArgs configured)`);
+    }
     const backendRequest = {
       cwd,
       prompt,
       signal,
       ...hand !== undefined ? { hand } : {},
+      ...resume ? { resumeSessionId: sessionId } : {},
       onUpdate: request.onUpdate,
       ...backend.agent !== undefined ? { agent: backend.agent } : {}
     };
@@ -1376,6 +1399,8 @@ function createMiwarangService({
         backend: input.backend,
         cwd: input.cwd ?? ctx.cwd ?? process.cwd(),
         hand: input.hand,
+        resume: input.resume,
+        sessionId: input.sessionId,
         signal: input.signal,
         onUpdate: input.onUpdate
       });

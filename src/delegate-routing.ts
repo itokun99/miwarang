@@ -15,6 +15,8 @@ export interface DelegateRequest {
   backend?: string;
   cwd?: string;
   hand?: string;
+  resume?: boolean;
+  sessionId?: string;
   signal?: AbortSignal;
   onUpdate?: (delta: string) => void;
 }
@@ -45,9 +47,17 @@ export async function executeDelegate(
   resolvedVia: string;
   mode: string;
 }> {
-  const { prompt, backend: backendOverride, mode, cwd, signal, hand } = request;
+  const { prompt, backend: backendOverride, mode, cwd, signal, hand, resume, sessionId } = request;
   if (typeof prompt !== "string" || !prompt) {
     throw new Error("Delegated task prompt must be a non-empty string");
+  }
+  if (resume) {
+    if (typeof sessionId !== "string" || !sessionId) {
+      throw new Error("resume: true requires a sessionId from a previous delegation");
+    }
+    if (backendOverride !== undefined && !config.backends?.[backendOverride]?.resumeArgs) {
+      throw new Error(`Backend ${backendOverride} does not support resume (no resumeArgs configured)`);
+    }
   }
   const chain = backendOverride !== undefined ? [backendOverride] : config.delegation;
   if (backendOverride !== undefined && !config.backends?.[backendOverride]) {
@@ -76,11 +86,15 @@ export async function executeDelegate(
       index,
       ...(backend.agent !== undefined ? { agent: backend.agent } : {}),
     };
+    if (resume && !Array.isArray(backend.resumeArgs)) {
+      throw new Error(`Backend ${backendId} does not support resume (no resumeArgs configured)`);
+    }
     const backendRequest = {
       cwd,
       prompt,
       signal,
       ...(hand !== undefined ? { hand } : {}),
+      ...(resume ? { resumeSessionId: sessionId } : {}),
       onUpdate: request.onUpdate,
       ...(backend.agent !== undefined ? { agent: backend.agent } : {}),
     };

@@ -31,6 +31,8 @@ export type MiwarangService = {
     backend?: string;
     cwd?: string;
     hand?: string;
+    resume?: boolean;
+    sessionId?: string;
     signal?: AbortSignal;
     onUpdate?: StreamSink;
   }, ctx?: ServiceCallContext): Promise<ServiceResult>;
@@ -61,6 +63,8 @@ export function createMiwarangService({
         backend: input.backend,
         cwd: input.cwd ?? ctx.cwd ?? process.cwd(),
         hand: input.hand,
+        resume: input.resume,
+        sessionId: input.sessionId,
         signal: input.signal,
         onUpdate: input.onUpdate,
       } as DelegateRequest);
