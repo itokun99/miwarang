@@ -71,6 +71,7 @@ const TOOLS = [
         mode: { type: "string", enum: ["foreground", "background"], description: "Optional. Defaults to foreground. Use background only for asynchronous work." },
         backend: { type: "string", description: "Optional harness override. Omit to follow the configured delegation chain." },
         cwd: { type: "string", description: "Optional absolute project directory. Omit to inherit the server's working directory." },
+        hand: { type: "string", description: "Optional remote execution target. Requires a backend that declares the hand capability." },
         output_contract: OUTPUT_CONTRACT_PROPERTY,
       },
       required: ["prompt"],

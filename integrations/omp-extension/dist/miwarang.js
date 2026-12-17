@@ -394,6 +394,9 @@ function validateBackend(id, backend) {
   if (backend.agent !== undefined && typeof backend.agent !== "string") {
     throw new Error(`Backend ${id} agent must be a string`);
   }
+  if (backend.capabilities !== undefined && (!Array.isArray(backend.capabilities) || backend.capabilities.some((cap) => typeof cap !== "string"))) {
+    throw new Error(`Backend ${id} capabilities must be a string array`);
+  }
   if (backend.type === "koma-sdk")
     return;
   if (typeof backend.command !== "string" || !backend.command) {
@@ -526,9 +529,10 @@ function buildCommandInvocation(config, request) {
   }
   const values = {
     agent: request.agent ?? config.agent,
-    cwd: request.cwd
+    cwd: request.cwd,
+    hand: request.hand
   };
-  const args = config.args.map((arg) => arg.replace(/\{\{(agent|cwd)\}\}/g, (_match, key) => {
+  const args = config.args.map((arg) => arg.replace(/\{\{(agent|cwd|hand)\}\}/g, (_match, key) => {
     const value = values[key];
     if (typeof value !== "string") {
       throw new Error(`Command argument requires the ${key} value`);
@@ -1170,7 +1174,7 @@ function redact(text) {
 var GENERIC_PROVIDER_PATTERN = /(?:quota|rate ?limit|usage limit|5-hour|weekly limit|credits exhausted|insufficient (?:quota|credits)|too many requests|429)/i;
 var DEFAULT_PROVIDER_EXIT_CODES = [429, 402, 403];
 async function executeDelegate(config, backends, request) {
-  const { prompt, backend: backendOverride, mode, cwd, signal } = request;
+  const { prompt, backend: backendOverride, mode, cwd, signal, hand } = request;
   if (typeof prompt !== "string" || !prompt) {
     throw new Error("Delegated task prompt must be a non-empty string");
   }
@@ -1189,6 +1193,12 @@ async function executeDelegate(config, backends, request) {
     if (!backend || !adapter) {
       throw new Error(`Backend ${backendId} is not configured`);
     }
+    if (hand !== undefined) {
+      const capabilities = Array.isArray(backend.capabilities) ? backend.capabilities : [];
+      if (!capabilities.includes("hand")) {
+        throw new Error(`Backend ${backendId} does not support capability hand`);
+      }
+    }
     selected = {
       backendId,
       backend,
@@ -1199,6 +1209,7 @@ async function executeDelegate(config, backends, request) {
       cwd,
       prompt,
       signal,
+      ...hand !== undefined ? { hand } : {},
       onUpdate: request.onUpdate,
       ...backend.agent !== undefined ? { agent: backend.agent } : {}
     };
@@ -1364,6 +1375,7 @@ function createMiwarangService({
         mode: input.mode ?? "foreground",
         backend: input.backend,
         cwd: input.cwd ?? ctx.cwd ?? process.cwd(),
+        hand: input.hand,
         signal: input.signal,
         onUpdate: input.onUpdate
       });

@@ -23,6 +23,7 @@ export interface CommandRequest {
   prompt: string;
   agent?: string;
   cwd?: string;
+  hand?: string;
   onUpdate?: (delta: string) => void;
   signal?: AbortSignal;
 }
@@ -61,9 +62,10 @@ export function buildCommandInvocation(config: CommandConfig, request: CommandRe
   const values: Record<string, unknown> = {
     agent: request.agent ?? config.agent,
     cwd: request.cwd,
+    hand: request.hand,
   };
   const args = config.args.map((arg) =>
-    arg.replace(/\{\{(agent|cwd)\}\}/g, (_match: string, key: string) => {
+    arg.replace(/\{\{(agent|cwd|hand)\}\}/g, (_match: string, key: string) => {
       const value = values[key];
       if (typeof value !== "string") {
         throw new Error(`Command argument requires the ${key} value`);

@@ -9,6 +9,7 @@ export interface BackendConfig {
   command?: string;
   args?: string[];
   agent?: string;
+  capabilities?: string[];
   promptInput?: "stdin" | "argument";
   timeoutMs?: number;
   policy?: { plan: string; approval: string };
@@ -113,6 +114,12 @@ function validateBackend(id: string, backend: BackendConfig): void {
   }
   if (backend.agent !== undefined && typeof backend.agent !== "string") {
     throw new Error(`Backend ${id} agent must be a string`);
+  }
+  if (
+    backend.capabilities !== undefined &&
+    (!Array.isArray(backend.capabilities) || backend.capabilities.some((cap) => typeof cap !== "string"))
+  ) {
+    throw new Error(`Backend ${id} capabilities must be a string array`);
   }
   if (backend.type === "koma-sdk") return;
   if (typeof backend.command !== "string" || !backend.command) {

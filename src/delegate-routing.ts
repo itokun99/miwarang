@@ -14,6 +14,7 @@ export interface DelegateRequest {
   mode: "foreground" | "background";
   backend?: string;
   cwd?: string;
+  hand?: string;
   signal?: AbortSignal;
   onUpdate?: (delta: string) => void;
 }
@@ -44,7 +45,7 @@ export async function executeDelegate(
   resolvedVia: string;
   mode: string;
 }> {
-  const { prompt, backend: backendOverride, mode, cwd, signal } = request;
+  const { prompt, backend: backendOverride, mode, cwd, signal, hand } = request;
   if (typeof prompt !== "string" || !prompt) {
     throw new Error("Delegated task prompt must be a non-empty string");
   }
@@ -63,6 +64,12 @@ export async function executeDelegate(
     if (!backend || !adapter) {
       throw new Error(`Backend ${backendId} is not configured`);
     }
+    if (hand !== undefined) {
+      const capabilities = Array.isArray(backend.capabilities) ? backend.capabilities : [];
+      if (!capabilities.includes("hand")) {
+        throw new Error(`Backend ${backendId} does not support capability hand`);
+      }
+    }
     selected = {
       backendId,
       backend,
@@ -73,6 +80,7 @@ export async function executeDelegate(
       cwd,
       prompt,
       signal,
+      ...(hand !== undefined ? { hand } : {}),
       onUpdate: request.onUpdate,
       ...(backend.agent !== undefined ? { agent: backend.agent } : {}),
     };

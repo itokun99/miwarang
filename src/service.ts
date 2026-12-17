@@ -30,6 +30,7 @@ export type MiwarangService = {
     mode?: "foreground" | "background";
     backend?: string;
     cwd?: string;
+    hand?: string;
     signal?: AbortSignal;
     onUpdate?: StreamSink;
   }, ctx?: ServiceCallContext): Promise<ServiceResult>;
@@ -59,6 +60,7 @@ export function createMiwarangService({
         mode: input.mode ?? "foreground",
         backend: input.backend,
         cwd: input.cwd ?? ctx.cwd ?? process.cwd(),
+        hand: input.hand,
         signal: input.signal,
         onUpdate: input.onUpdate,
       } as DelegateRequest);

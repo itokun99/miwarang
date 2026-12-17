@@ -104,6 +104,20 @@ describe("buildCommandInvocation", () => {
       ),
     ).toThrow(/non-empty string/);
   });
+  test("expands the hand placeholder and rejects missing hand", () => {
+    expect(
+      buildCommandInvocation(
+        { command: "agent-cli", args: ["--hand", "{{hand}}"], promptInput: "argument" },
+        { prompt: "work", hand: "laptop" },
+      ).args,
+    ).toEqual(["--hand", "laptop", "work"]);
+    expect(() =>
+      buildCommandInvocation(
+        { command: "agent-cli", args: ["--hand", "{{hand}}"], promptInput: "argument" },
+        { prompt: "work" },
+      ),
+    ).toThrow(/requires the hand value/);
+  });
 });
 
 function fakeChild({ stdout = "", stderr = "", exitCode = 0, error }: any = {}) {

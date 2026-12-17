@@ -142,6 +142,12 @@ export function setupExtension(
             "Optional absolute project directory. Omit to inherit the active workspace context.",
         }),
       ),
+      hand: Type.Optional(
+        Type.String({
+          description:
+            "Optional remote execution target. Requires a backend that declares the hand capability.",
+        }),
+      ),
     }),
     async execute(
       _toolCallId: string,
@@ -150,6 +156,7 @@ export function setupExtension(
         mode?: "foreground" | "background";
         backend?: string;
         cwd?: string;
+        hand?: string;
       },
       _signal: unknown,
       onUpdate: unknown,
@@ -161,6 +168,7 @@ export function setupExtension(
           prompt: params.prompt,
           mode: params.mode,
           backend: params.backend,
+          hand: params.hand,
           onUpdate:
             typeof onUpdate === "function"
               ? (onUpdate as (delta: string) => void)
