@@ -62,9 +62,11 @@ function frame(frames: Frame[], id: number): Frame {
 async function makeConfig(extra: Record<string, unknown> = {}) {
   const dir = await mkdtemp(join(tmpdir(), "miwarang-mcp-"));
   const configPath = join(dir, "config.json");
+  const runsDirectory = extra.runsDirectory ?? join(dir, "runs");
   await writeFile(
     configPath,
     JSON.stringify({
+      runsDirectory,
       backends: {
         echo: { type: "command", command: "echo", args: ["MCP_OK"], promptInput: "argument", timeoutMs: 5000 },
         noisy: {
@@ -195,4 +197,127 @@ describe("miwarang MCP stdio server", () => {
     expect(frame(frames, 2).result.content[0].text).toContain("MCP_OK");
     child.kill("SIGTERM");
   }, 20000);
+  test("cancels an in-flight foreground call and replies with a cancelled error", async () => {
+    const marker = join(await mkdtemp(join(tmpdir(), "miwarang-cancel-")), "pid");
+    const configPath = await makeConfig({
+      backends: {
+        slow: {
+          type: "command",
+          command: process.execPath,
+          args: [
+            "-e",
+            `require('fs').writeFileSync(${JSON.stringify(marker)}, String(process.pid)); setTimeout(() => {}, 60000)`,
+          ],
+          promptInput: "argument",
+          timeoutMs: 60000,
+        },
+      },
+      delegation: ["slow"],
+    });
+    const { child, frames, send } = startServer(configPath);
+    send({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "miwarang_delegate", arguments: { prompt: "wait" } } });
+    const { existsSync, readFileSync } = await import("node:fs");
+    await until(() => existsSync(marker), 5000);
+    const pid = Number(readFileSync(marker, "utf8"));
+    send({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: 1 } });
+    await until(() => frames.some((f) => f.id === 1), 5000);
+    expect(frame(frames, 1).error?.message).toMatch(/cancelled/i);
+    await until(() => {
+      try {
+        process.kill(pid, 0);
+        return false;
+      } catch {
+        return true;
+      }
+    }, 5000);
+    child.kill("SIGTERM");
+  }, 20000);
+  test("emits progress notifications carrying the client token", async () => {
+    const configPath = await makeConfig();
+    const { child, frames, send } = startServer(configPath);
+    send({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: { name: "miwarang_delegate", arguments: { prompt: "hi" }, _meta: { progressToken: "tok-123" } },
+    });
+    await until(() => frames.some((f) => f.id === 1));
+    const progress = frames.filter((f) => f.method === "notifications/progress");
+    expect(progress.length).toBeGreaterThan(0);
+    expect(progress.every((f) => f.params.progressToken === "tok-123")).toBe(true);
+    child.kill("SIGTERM");
+  }, 15000);
+  test("fan-out runs tasks independently and preserves input order with partial errors", async () => {
+    const configPath = await makeConfig({
+      backends: {
+        good: { type: "command", command: "echo", args: ["OK"], promptInput: "argument" },
+        bad: { type: "command", command: process.execPath, args: ["-e", "process.exit(3)"], promptInput: "argument" },
+      },
+      delegation: ["good"],
+    });
+    const { child, frames, send } = startServer(configPath);
+    send({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: {
+        name: "miwarang_delegate",
+        arguments: {
+          tasks: [
+            { prompt: "first" },
+            { prompt: "second", backend: "bad" },
+            { prompt: "third" },
+          ],
+          output_contract: "json",
+        },
+      },
+    });
+    await until(() => frames.some((f) => f.id === 1), 10000);
+    const result = JSON.parse(frame(frames, 1).result.content[0].text);
+    expect(result.tasks.map((t: any) => t.ok)).toEqual([true, false, true]);
+    expect(result.tasks[1].error).toMatch(/exit code 3/);
+    expect(result.succeeded).toBe(2);
+    expect(result.failed).toBe(1);
+    child.kill("SIGTERM");
+  }, 20000);
+  test("re-attaches to a background run after server restart and fails a dead pid", async () => {
+    const configPath = await makeConfig({
+      backends: {
+        sleeper: {
+          type: "command",
+          command: process.execPath,
+          args: ["-e", "setTimeout(() => {}, 800)"],
+          promptInput: "argument",
+          timeoutMs: 10000,
+        },
+      },
+      delegation: ["sleeper"],
+    });
+    const first = startServer(configPath);
+    first.send({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "miwarang_delegate", arguments: { prompt: "hi", mode: "background" } } });
+    await until(() => first.frames.some((f) => f.id === 1));
+    const details = first.frames[0].result.content[0].text;
+    const runId = JSON.parse(details.slice(details.indexOf("{"))).runId;
+    const { readFileSync } = await import("node:fs");
+    const { join: pathJoin } = await import("node:path");
+    const { tmpdir } = await import("node:os");
+    const dir = JSON.parse(readFileSync(configPath, "utf8")).runsDirectory;
+    await until(() => {
+      try {
+        return typeof JSON.parse(readFileSync(pathJoin(dir, `${runId}.json`), "utf8")).pid === "number";
+      } catch {
+        return false;
+      }
+    }, 5000);
+    first.child.kill("SIGKILL");
+    await new Promise((resolve) => first.child.once("exit", resolve));
+    await new Promise((resolve) => setTimeout(resolve, 900));
+    const second = startServer(configPath);
+    second.send({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "miwarang_wait", arguments: { runId } } });
+    await until(() => second.frames.some((f) => f.id === 2), 10000);
+    const body = JSON.parse(second.frames.find((f) => f.id === 2).result.content[0].text.slice(second.frames.find((f) => f.id === 2).result.content[0].text.indexOf("{")));
+    expect(body.state).toBe("failed");
+    expect(body.lastState).toBe("running");
+    second.child.kill("SIGTERM");
+  }, 30000);
 });

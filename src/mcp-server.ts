@@ -67,13 +67,28 @@ const TOOLS = [
     inputSchema: {
       type: "object",
       properties: {
-        prompt: { type: "string", description: "Required. Complete delegated task, preserving the original constraints and acceptance criteria." },
+        prompt: { type: "string", description: "Required unless tasks is given. Complete delegated task, preserving the original constraints and acceptance criteria." },
+        tasks: {
+          type: "array",
+          description: "Optional fan-out: each item {prompt, backend?, hand?} runs independently; result items are ok or error in input order.",
+          items: {
+            type: "object",
+            properties: {
+              prompt: { type: "string" },
+              backend: { type: "string" },
+              hand: { type: "string" },
+            },
+            required: ["prompt"],
+          },
+        },
         mode: { type: "string", enum: ["foreground", "background"], description: "Optional. Defaults to foreground. Use background only for asynchronous work." },
         backend: { type: "string", description: "Optional harness override. Omit to follow the configured delegation chain." },
         cwd: { type: "string", description: "Optional absolute project directory. Omit to inherit the server's working directory." },
+        hand: { type: "string", description: "Optional remote execution target. Requires a backend that declares the hand capability." },
+        resume: { type: "boolean", description: "Optional. Continue the stored session given in sessionId as a new turn; requires backend resumeArgs." },
+        sessionId: { type: "string", description: "Optional stored session ID to resume when resume is true." },
         output_contract: OUTPUT_CONTRACT_PROPERTY,
       },
-      required: ["prompt"],
     },
   },
   {
@@ -133,6 +148,23 @@ async function main() {
   const configPath = process.env.MIWARANG_CONFIG ?? join(homedir(), ".config/miwarang/config.json");
   const config = await loadConfig(configPath);
   const store = new RunStore({ directory: config.runsDirectory });
+  for (const record of await store.list()) {
+    if (typeof record.pid === "number" && !["completed", "failed", "cancelled"].includes(record.state as string)) {
+      let alive = true;
+      try {
+        process.kill(record.pid, 0);
+      } catch (error) {
+        alive = (error as NodeJS.ErrnoException).code === "EPERM";
+      }
+      if (!alive) {
+        await store.update(record.id, {
+          state: "failed",
+          lastState: record.state,
+          finishedAt: new Date().toISOString(),
+        });
+      }
+    }
+  }
   const tracker = createRunTracker({
     readCommandState: async (id) => (await store.get(id))?.state as string | undefined,
   });
@@ -143,7 +175,12 @@ async function main() {
     reject: (error: Error) => void;
   }
   const pending = new Map<number, PendingRequest>();
+  const inflight = new Map<number, AbortController>();
   let nextId = 1;
+
+  function notify(method: string, params: Record<string, unknown>) {
+    process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", method, params })}\n`);
+  }
 
   function reply(id: number | null, message: Record<string, unknown>) {
     process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id, ...message })}\n`);
@@ -169,8 +206,23 @@ async function main() {
       const args = params?.arguments ?? {};
       const contract = outputContract(args.output_contract);
       const ctx = { cwd: process.cwd() };
+      const signal = params?.signal as AbortSignal | undefined;
+      const progressToken = params?.progressToken;
+      let progress = 0;
+      const onUpdate =
+        progressToken !== undefined
+          ? (delta: string) => {
+              progress += 1;
+              notify("notifications/progress", {
+                progressToken,
+                progress,
+                message: redactSecrets(delta),
+              });
+            }
+          : undefined;
       if (name === "miwarang_delegate") {
-        const { text, details } = await service.delegate(args, ctx);
+        if (signal?.aborted) throw new Error("Delegated run cancelled");
+        const { text, details } = await service.delegate({ ...args, signal, onUpdate }, ctx);
         return toolResult(text, details, contract);
       }
       if (name === "miwarang_wait") {
@@ -202,23 +254,36 @@ async function main() {
         continue;
       }
       const { id, method, params } = frame ?? {};
+      if (method === "notifications/cancelled") {
+        const target = params?.requestId;
+        if (typeof target === "number") inflight.get(target)?.abort();
+        continue;
+      }
       if (method === "notifications/initialized" || method?.startsWith("notifications/")) continue;
       if (method === "ping") {
         if (id !== undefined) reply(id, { result: {} });
         continue;
       }
-      const request = handleRequest(method, params);
+      const controller = new AbortController();
+      const progressToken = method === "tools/call" ? params?._meta?.progressToken : undefined;
+      const requestParams =
+        method === "tools/call" ? { ...params, signal: controller.signal, progressToken } : params;
+      const request = handleRequest(method, requestParams);
       if (id === undefined || id === null) continue;
+      inflight.set(id, controller);
       const pendingEntry = { resolve: () => {}, reject: () => {} } as PendingRequest;
       pending.set(id, pendingEntry);
       request.then(
         (result) => {
           pending.delete(id);
+          inflight.delete(id as number);
           reply(id, { result });
         },
         (error: Error) => {
           pending.delete(id);
-          reply(id, { error: { code: -32603, message: error.message } });
+          inflight.delete(id as number);
+          const cancelled = controller.signal.aborted;
+          reply(id, { error: { code: cancelled ? -32800 : -32603, message: cancelled ? "Request cancelled" : error.message } });
         },
       );
     }

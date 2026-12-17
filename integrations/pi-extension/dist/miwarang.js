@@ -359,6 +359,9 @@ function validateConfig(config) {
   if (!config.backends || typeof config.backends !== "object" || Array.isArray(config.backends)) {
     throw new Error("Miwarang config must define a backends object");
   }
+  if (config.maxConcurrency !== undefined && (!Number.isInteger(config.maxConcurrency) || config.maxConcurrency < 1)) {
+    throw new Error("Miwarang config maxConcurrency must be a positive integer");
+  }
   const backendIds = Object.keys(config.backends);
   if (!backendIds.length) {
     throw new Error("Miwarang config must define at least one backend");
@@ -394,6 +397,9 @@ function validateBackend(id, backend) {
   if (backend.agent !== undefined && typeof backend.agent !== "string") {
     throw new Error(`Backend ${id} agent must be a string`);
   }
+  if (backend.capabilities !== undefined && (!Array.isArray(backend.capabilities) || backend.capabilities.some((cap) => typeof cap !== "string"))) {
+    throw new Error(`Backend ${id} capabilities must be a string array`);
+  }
   if (backend.type === "koma-sdk")
     return;
   if (typeof backend.command !== "string" || !backend.command) {
@@ -401,6 +407,9 @@ function validateBackend(id, backend) {
   }
   if (!Array.isArray(backend.args) || backend.args.some((arg) => typeof arg !== "string")) {
     throw new Error(`Backend ${id} args must be a string array`);
+  }
+  if (backend.resumeArgs !== undefined && (!Array.isArray(backend.resumeArgs) || backend.resumeArgs.some((arg) => typeof arg !== "string"))) {
+    throw new Error(`Backend ${id} resumeArgs must be a string array`);
   }
   if (backend.promptInput !== undefined && backend.promptInput !== "stdin" && backend.promptInput !== "argument") {
     throw new Error(`Backend ${id} promptInput must be stdin or argument`);
@@ -412,7 +421,7 @@ import { spawn as spawnProcess } from "node:child_process";
 
 // src/runs/store.ts
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile as readFile2, rm, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile as readFile2, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 var RUN_ID_PATTERN = /^run_[0-9a-f-]{36}$/i;
@@ -445,6 +454,25 @@ class RunStore {
     const record = { ...current, ...values, id };
     await this.write(record);
     return record;
+  }
+  async list() {
+    let entries;
+    try {
+      entries = await readdir(this.directory);
+    } catch (error) {
+      if (error.code === "ENOENT")
+        return [];
+      throw error;
+    }
+    const records = [];
+    for (const entry of entries) {
+      if (!entry.endsWith(".json"))
+        continue;
+      try {
+        records.push(JSON.parse(await readFile2(join(this.directory, entry), "utf8")));
+      } catch {}
+    }
+    return records;
   }
   async remove(id) {
     await rm(this.pathFor(id), { force: true });
@@ -510,6 +538,24 @@ function drain() {
 var MAX_CAPTURE_BYTES = 1024 * 1024;
 var CANCEL_GRACE_MS = 3000;
 var CANCEL_ESCALATION_SIGNAL = "SIGKILL";
+var TERMINAL_STATES = new Set(["completed", "failed", "cancelled"]);
+var PID_POLL_MS = 100;
+function isNonTerminal(state) {
+  return typeof state === "string" && !TERMINAL_STATES.has(state);
+}
+function pidAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error.code === "EPERM";
+  }
+}
+async function waitForPidExit(pid) {
+  while (pidAlive(pid)) {
+    await new Promise((resolve) => setTimeout(resolve, PID_POLL_MS));
+  }
+}
 function buildCommandInvocation(config, request) {
   if (typeof config.command !== "string" || !config.command) {
     throw new Error("Command backend must define a command");
@@ -520,15 +566,24 @@ function buildCommandInvocation(config, request) {
   if (typeof request.prompt !== "string" || !request.prompt) {
     throw new Error("Delegated task prompt must be a non-empty string");
   }
+  let template = config.args;
+  if (request.resumeSessionId !== undefined) {
+    if (!Array.isArray(config.resumeArgs) || config.resumeArgs.some((arg) => typeof arg !== "string")) {
+      throw new Error(`Backend ${config.id ?? config.command} cannot resume: resumeArgs is not configured`);
+    }
+    template = config.resumeArgs;
+  }
   const promptInput = config.promptInput ?? "stdin";
   if (promptInput !== "stdin" && promptInput !== "argument") {
     throw new Error("Command backend promptInput must be stdin or argument");
   }
   const values = {
     agent: request.agent ?? config.agent,
-    cwd: request.cwd
+    cwd: request.cwd,
+    hand: request.hand,
+    sessionId: request.resumeSessionId
   };
-  const args = config.args.map((arg) => arg.replace(/\{\{(agent|cwd)\}\}/g, (_match, key) => {
+  const args = template.map((arg) => arg.replace(/\{\{(agent|cwd|hand|sessionId)\}\}/g, (_match, key) => {
     const value = values[key];
     if (typeof value !== "string") {
       throw new Error(`Command argument requires the ${key} value`);
@@ -550,18 +605,36 @@ function createCommandBackend(config, dependencies = {}) {
   const runStore = dependencies.runStore ?? new RunStore;
   const active = new Map;
   async function runForeground(request) {
+    if (request.signal?.aborted)
+      throw new Error("Delegated run cancelled");
     const invocation = buildCommandInvocation(config, request);
     const child = spawn(invocation.command, invocation.args, {
       cwd: invocation.cwd,
+      detached: process.platform !== "win32",
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true
     });
     const result = captureChild(child, invocation.input, request.onUpdate);
-    const completed = await withTimeout(result, invocation.timeoutMs, () => child.kill("SIGTERM"));
-    if (completed.exitCode !== 0) {
-      throw new Error(commandFailure(completed));
+    let escalation;
+    const onAbort = () => {
+      killTree(child, "SIGTERM");
+      escalation = setTimeout(() => killTree(child, CANCEL_ESCALATION_SIGNAL), CANCEL_GRACE_MS);
+      escalation.unref?.();
+    };
+    request.signal?.addEventListener("abort", onAbort, { once: true });
+    try {
+      const completed = await withTimeout(result, invocation.timeoutMs, () => killTree(child, "SIGTERM"));
+      if (request.signal?.aborted)
+        throw new Error("Delegated run cancelled");
+      if (completed.exitCode !== 0) {
+        throw new Error(commandFailure(completed));
+      }
+      return { text: redactSecrets(completed.stdout), exitCode: 0, signal: completed.signal };
+    } finally {
+      if (escalation)
+        clearTimeout(escalation);
+      request.signal?.removeEventListener("abort", onAbort);
     }
-    return { text: redactSecrets(completed.stdout), exitCode: 0, signal: completed.signal };
   }
   async function start(request) {
     const invocation = buildCommandInvocation(config, request);
@@ -579,9 +652,15 @@ function createCommandBackend(config, dependencies = {}) {
       windowsHide: true
     });
     const completed = captureChild(child, invocation.input, request.onUpdate);
+    let markSpawned;
+    const spawned = new Promise((resolve) => {
+      markSpawned = resolve;
+    });
     const run = { child, cancelRequested: false };
     active.set(record.id, run);
     run.completion = completed.then(async (result) => {
+      await spawned;
+      run.settled = true;
       const state = run.cancelRequested ? "cancelled" : result.exitCode === 0 ? "completed" : "failed";
       const updated = await runStore.update(record.id, {
         state,
@@ -594,6 +673,7 @@ function createCommandBackend(config, dependencies = {}) {
       active.delete(record.id);
       return updated;
     }).catch(async (error) => {
+      run.settled = true;
       active.delete(record.id);
       await runStore.update(record.id, {
         state: "failed",
@@ -605,10 +685,12 @@ function createCommandBackend(config, dependencies = {}) {
     try {
       await waitForSpawn(child);
       await runStore.update(record.id, { state: "running", pid: child.pid });
+      markSpawned();
       if (child.unref)
         child.unref();
       return { runId: record.id, state: "running" };
     } catch (error) {
+      markSpawned();
       run.cancelRequested = true;
       await run.completion.catch(() => {});
       throw new Error(`Could not start configured command: ${redactSecrets(error.message)}`);
@@ -616,13 +698,29 @@ function createCommandBackend(config, dependencies = {}) {
   }
   async function wait(runId) {
     const run = active.get(runId);
-    if (run) {
+    if (run && !run.settled) {
       const record = await run.completion;
       return runResult(record);
     }
-    const record = await runStore.get(runId);
+    let record = await runStore.get(runId);
     if (!record)
       throw new Error(`No command run found for ID ${runId}`);
+    const pid = typeof record.pid === "number" ? record.pid : undefined;
+    if (pid !== undefined && isNonTerminal(record.state)) {
+      if (pidAlive(pid)) {
+        await waitForPidExit(pid);
+        record = await runStore.get(runId) ?? record;
+      }
+      if (isNonTerminal(record.state)) {
+        const lastState = record.state;
+        record = await runStore.update(runId, {
+          state: "failed",
+          lastState,
+          errorText: `Process ${pid} exited while the server was not attached`,
+          finishedAt: new Date().toISOString()
+        });
+      }
+    }
     return runResult(record);
   }
   async function cancel(runId) {
@@ -640,16 +738,7 @@ function createCommandBackend(config, dependencies = {}) {
       };
     }
     run.cancelRequested = true;
-    try {
-      if (process.platform !== "win32" && run.child.pid) {
-        process.kill(-run.child.pid, "SIGTERM");
-      } else {
-        run.child.kill("SIGTERM");
-      }
-    } catch (error) {
-      if (error.code !== "ESRCH")
-        throw error;
-    }
+    killTree(run.child, "SIGTERM");
     const closed = await Promise.race([
       run.completion.then(() => true).catch(() => true),
       new Promise((resolve) => {
@@ -658,16 +747,7 @@ function createCommandBackend(config, dependencies = {}) {
       })
     ]);
     if (!closed) {
-      try {
-        if (process.platform !== "win32" && run.child.pid) {
-          process.kill(-run.child.pid, CANCEL_ESCALATION_SIGNAL);
-        } else {
-          run.child.kill(CANCEL_ESCALATION_SIGNAL);
-        }
-      } catch (error) {
-        if (error.code !== "ESRCH")
-          throw error;
-      }
+      killTree(run.child, CANCEL_ESCALATION_SIGNAL);
       await run.completion.catch(() => {});
     }
     const record = await runStore.get(runId);
@@ -751,6 +831,18 @@ function withTimeout(promise, timeoutMs, onTimeout) {
     });
   });
 }
+function killTree(child, signal) {
+  try {
+    if (process.platform !== "win32" && child.pid) {
+      process.kill(-child.pid, signal);
+    } else {
+      child.kill(signal);
+    }
+  } catch (error) {
+    if (error.code !== "ESRCH")
+      throw error;
+  }
+}
 function commandFailure(result) {
   const detail = result.stderr ? `: ${result.stderr}` : "";
   return `Configured command failed with exit code ${result.exitCode}${detail}`;
@@ -760,6 +852,7 @@ function runResult(record) {
     runId: record.id,
     ...typeof record.sessionId === "string" ? { sessionId: record.sessionId } : {},
     state: record.state,
+    ...typeof record.lastState === "string" ? { lastState: record.lastState } : {},
     text: redactSecrets(record.resultText ?? ""),
     error: redactSecrets(record.errorText ?? ""),
     exitCode: record.exitCode,
@@ -1158,9 +1251,17 @@ function redact(text) {
 var GENERIC_PROVIDER_PATTERN = /(?:quota|rate ?limit|usage limit|5-hour|weekly limit|credits exhausted|insufficient (?:quota|credits)|too many requests|429)/i;
 var DEFAULT_PROVIDER_EXIT_CODES = [429, 402, 403];
 async function executeDelegate(config, backends, request) {
-  const { prompt, backend: backendOverride, mode, cwd } = request;
+  const { prompt, backend: backendOverride, mode, cwd, signal, hand, resume, sessionId } = request;
   if (typeof prompt !== "string" || !prompt) {
     throw new Error("Delegated task prompt must be a non-empty string");
+  }
+  if (resume) {
+    if (typeof sessionId !== "string" || !sessionId) {
+      throw new Error("resume: true requires a sessionId from a previous delegation");
+    }
+    if (backendOverride !== undefined && !config.backends?.[backendOverride]?.resumeArgs) {
+      throw new Error(`Backend ${backendOverride} does not support resume (no resumeArgs configured)`);
+    }
   }
   const chain = backendOverride !== undefined ? [backendOverride] : config.delegation;
   if (backendOverride !== undefined && !config.backends?.[backendOverride]) {
@@ -1177,15 +1278,27 @@ async function executeDelegate(config, backends, request) {
     if (!backend || !adapter) {
       throw new Error(`Backend ${backendId} is not configured`);
     }
+    if (hand !== undefined) {
+      const capabilities = Array.isArray(backend.capabilities) ? backend.capabilities : [];
+      if (!capabilities.includes("hand")) {
+        throw new Error(`Backend ${backendId} does not support capability hand`);
+      }
+    }
     selected = {
       backendId,
       backend,
       index,
       ...backend.agent !== undefined ? { agent: backend.agent } : {}
     };
+    if (resume && !Array.isArray(backend.resumeArgs)) {
+      throw new Error(`Backend ${backendId} does not support resume (no resumeArgs configured)`);
+    }
     const backendRequest = {
       cwd,
       prompt,
+      signal,
+      ...hand !== undefined ? { hand } : {},
+      ...resume ? { resumeSessionId: sessionId } : {},
       onUpdate: request.onUpdate,
       ...backend.agent !== undefined ? { agent: backend.agent } : {}
     };
@@ -1267,9 +1380,9 @@ function buildEnvelope({
 }
 
 // src/watch.ts
-var TERMINAL_STATES = new Set(["completed", "failed", "cancelled"]);
+var TERMINAL_STATES2 = new Set(["completed", "failed", "cancelled"]);
 function isTerminalState(state) {
-  return TERMINAL_STATES.has(state);
+  return TERMINAL_STATES2.has(state);
 }
 function createRunTracker({
   readCommandState = async () => {
@@ -1344,44 +1457,99 @@ function createMiwarangService({
   store,
   onRunTracked
 }) {
+  async function delegateOne(input, ctx) {
+    const execution = await executeDelegate(config, backends, {
+      prompt: input.prompt,
+      mode: input.mode,
+      backend: input.backend,
+      cwd: input.cwd ?? ctx.cwd ?? process.cwd(),
+      hand: input.hand,
+      resume: input.resume,
+      sessionId: input.sessionId,
+      signal: input.signal,
+      onUpdate: input.onUpdate
+    });
+    const { result, selected, mode, resolvedVia } = execution;
+    const envelope = buildEnvelope({
+      result,
+      backend: selected.backendId,
+      agent: selected.agent,
+      fallbackIndex: selected.index,
+      resolvedVia,
+      mode
+    });
+    if (mode === "background") {
+      const id = result.sessionId ?? result.runId;
+      const run = {
+        id,
+        backend: selected.backendId,
+        backendType: selected.backend.type,
+        startedAt: Date.now(),
+        ...ctx.sessionId !== undefined ? { omoThreadId: ctx.sessionId } : {}
+      };
+      tracker.track(run);
+      onRunTracked?.(run);
+      return {
+        text: `Started background delegation (${id}).`,
+        details: {
+          ...envelope,
+          ...ctx.sessionId !== undefined ? { omoThreadId: ctx.sessionId } : {}
+        }
+      };
+    }
+    return { text: result.text ?? "", details: envelope };
+  }
   return {
     async delegate(input, ctx = {}) {
-      const execution = await executeDelegate(config, backends, {
+      if (Array.isArray(input.tasks)) {
+        const tasks = input.tasks;
+        if (!tasks.length)
+          throw new Error("tasks must be a non-empty array");
+        const limit = Math.max(1, config.maxConcurrency ?? 4);
+        const outcomes = new Array(tasks.length);
+        let next = 0;
+        async function worker() {
+          while (next < tasks.length) {
+            const index = next++;
+            const task = tasks[index];
+            try {
+              const item = await delegateOne({
+                prompt: task.prompt,
+                mode: input.mode ?? "foreground",
+                backend: task.backend,
+                hand: task.hand,
+                cwd: input.cwd,
+                signal: input.signal,
+                onUpdate: input.onUpdate
+              }, ctx);
+              outcomes[index] = { ok: true, text: item.text, details: item.details };
+            } catch (error) {
+              outcomes[index] = { ok: false, error: error.message };
+            }
+          }
+        }
+        await Promise.all(Array.from({ length: Math.min(limit, tasks.length) }, worker));
+        const succeeded = outcomes.filter((o) => o.ok).length;
+        return {
+          text: outcomes.map((o, i) => o.ok ? `[${i}] ok: ${o.text ?? ""}` : `[${i}] error: ${o.error}`).join(`
+`),
+          details: { tasks: outcomes, succeeded, failed: outcomes.length - succeeded }
+        };
+      }
+      if (typeof input.prompt !== "string") {
+        throw new Error("Delegated task prompt must be a non-empty string");
+      }
+      return delegateOne({
         prompt: input.prompt,
         mode: input.mode ?? "foreground",
         backend: input.backend,
-        cwd: input.cwd ?? ctx.cwd ?? process.cwd(),
+        cwd: input.cwd,
+        hand: input.hand,
+        resume: input.resume,
+        sessionId: input.sessionId,
+        signal: input.signal,
         onUpdate: input.onUpdate
-      });
-      const { result, selected, mode, resolvedVia } = execution;
-      const envelope = buildEnvelope({
-        result,
-        backend: selected.backendId,
-        agent: selected.agent,
-        fallbackIndex: selected.index,
-        resolvedVia,
-        mode
-      });
-      if (mode === "background") {
-        const id = result.sessionId ?? result.runId;
-        const run = {
-          id,
-          backend: selected.backendId,
-          backendType: selected.backend.type,
-          startedAt: Date.now(),
-          ...ctx.sessionId !== undefined ? { omoThreadId: ctx.sessionId } : {}
-        };
-        tracker.track(run);
-        onRunTracked?.(run);
-        return {
-          text: `Started background delegation (${id}).`,
-          details: {
-            ...envelope,
-            ...ctx.sessionId !== undefined ? { omoThreadId: ctx.sessionId } : {}
-          }
-        };
-      }
-      return { text: result.text ?? "", details: envelope };
+      }, ctx);
     },
     async wait(input, ctx = {}) {
       const id = serviceId(input);

@@ -8,10 +8,32 @@ const MAX_CAPTURE_BYTES = 1024 * 1024;
 // long, SIGKILL ends it so cancel() can return a terminal state.
 const CANCEL_GRACE_MS = 3000;
 const CANCEL_ESCALATION_SIGNAL = "SIGKILL";
+const TERMINAL_STATES = new Set(["completed", "failed", "cancelled"]);
+const PID_POLL_MS = 100;
+
+function isNonTerminal(state: unknown): boolean {
+  return typeof state === "string" && !TERMINAL_STATES.has(state);
+}
+
+function pidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+async function waitForPidExit(pid: number): Promise<void> {
+  while (pidAlive(pid)) {
+    await new Promise((resolve) => setTimeout(resolve, PID_POLL_MS));
+  }
+}
 
 export interface CommandConfig {
   command: string;
   args: string[];
+  resumeArgs?: string[];
   promptInput?: string;
   timeoutMs?: number;
   id?: string;
@@ -23,7 +45,10 @@ export interface CommandRequest {
   prompt: string;
   agent?: string;
   cwd?: string;
+  hand?: string;
+  resumeSessionId?: string;
   onUpdate?: (delta: string) => void;
+  signal?: AbortSignal;
 }
 
 export interface Invocation {
@@ -51,6 +76,13 @@ export function buildCommandInvocation(config: CommandConfig, request: CommandRe
   if (typeof request.prompt !== "string" || !request.prompt) {
     throw new Error("Delegated task prompt must be a non-empty string");
   }
+  let template = config.args;
+  if (request.resumeSessionId !== undefined) {
+    if (!Array.isArray(config.resumeArgs) || config.resumeArgs.some((arg) => typeof arg !== "string")) {
+      throw new Error(`Backend ${config.id ?? config.command} cannot resume: resumeArgs is not configured`);
+    }
+    template = config.resumeArgs;
+  }
 
   const promptInput = config.promptInput ?? "stdin";
   if (promptInput !== "stdin" && promptInput !== "argument") {
@@ -60,9 +92,11 @@ export function buildCommandInvocation(config: CommandConfig, request: CommandRe
   const values: Record<string, unknown> = {
     agent: request.agent ?? config.agent,
     cwd: request.cwd,
+    hand: request.hand,
+    sessionId: request.resumeSessionId,
   };
-  const args = config.args.map((arg) =>
-    arg.replace(/\{\{(agent|cwd)\}\}/g, (_match: string, key: string) => {
+  const args = template.map((arg) =>
+    arg.replace(/\{\{(agent|cwd|hand|sessionId)\}\}/g, (_match: string, key: string) => {
       const value = values[key];
       if (typeof value !== "string") {
         throw new Error(`Command argument requires the ${key} value`);
@@ -90,6 +124,7 @@ interface CommandDependencies {
 interface ActiveRun {
   child: ReturnType<typeof spawnProcess>;
   cancelRequested: boolean;
+  settled?: boolean;
   completion: Promise<Record<string, unknown>>;
 }
 
@@ -102,18 +137,33 @@ export function createCommandBackend(
   const active = new Map<string, ActiveRun>();
 
   async function runForeground(request: CommandRequest) {
+    if (request.signal?.aborted) throw new Error("Delegated run cancelled");
     const invocation = buildCommandInvocation(config, request);
     const child = spawn(invocation.command, invocation.args, {
       cwd: invocation.cwd,
+      detached: process.platform !== "win32",
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
     });
     const result = captureChild(child, invocation.input, request.onUpdate);
-    const completed = await withTimeout(result, invocation.timeoutMs, () => child.kill("SIGTERM"));
-    if (completed.exitCode !== 0) {
-      throw new Error(commandFailure(completed));
+    let escalation: ReturnType<typeof setTimeout> | undefined;
+    const onAbort = () => {
+      killTree(child, "SIGTERM");
+      escalation = setTimeout(() => killTree(child, CANCEL_ESCALATION_SIGNAL), CANCEL_GRACE_MS);
+      escalation.unref?.();
+    };
+    request.signal?.addEventListener("abort", onAbort, { once: true });
+    try {
+      const completed = await withTimeout(result, invocation.timeoutMs, () => killTree(child, "SIGTERM"));
+      if (request.signal?.aborted) throw new Error("Delegated run cancelled");
+      if (completed.exitCode !== 0) {
+        throw new Error(commandFailure(completed));
+      }
+      return { text: redactSecrets(completed.stdout), exitCode: 0, signal: completed.signal };
+    } finally {
+      if (escalation) clearTimeout(escalation);
+      request.signal?.removeEventListener("abort", onAbort);
     }
-    return { text: redactSecrets(completed.stdout), exitCode: 0, signal: completed.signal };
   }
 
   async function start(request: CommandRequest) {
@@ -132,11 +182,17 @@ export function createCommandBackend(
       windowsHide: true,
     });
     const completed = captureChild(child, invocation.input, request.onUpdate);
+    let markSpawned!: () => void;
+    const spawned = new Promise<void>((resolve) => {
+      markSpawned = resolve;
+    });
     const run = { child, cancelRequested: false } as ActiveRun;
     active.set(record.id, run);
 
     run.completion = completed
       .then(async (result) => {
+        await spawned;
+        run.settled = true;
         const state = run.cancelRequested
           ? "cancelled"
           : result.exitCode === 0
@@ -154,6 +210,7 @@ export function createCommandBackend(
         return updated as Record<string, any>;
       })
       .catch(async (error: NodeJS.ErrnoException) => {
+        run.settled = true;
         active.delete(record.id);
         await runStore.update(record.id, {
           state: "failed",
@@ -166,9 +223,11 @@ export function createCommandBackend(
     try {
       await waitForSpawn(child);
       await runStore.update(record.id, { state: "running", pid: child.pid });
+      markSpawned();
       if (child.unref) child.unref();
       return { runId: record.id, state: "running" };
     } catch (error) {
+      markSpawned();
       run.cancelRequested = true;
       await run.completion.catch(() => {});
       throw new Error(`Could not start configured command: ${redactSecrets((error as Error).message)}`);
@@ -177,12 +236,28 @@ export function createCommandBackend(
 
   async function wait(runId: string) {
     const run = active.get(runId);
-    if (run) {
+    if (run && !run.settled) {
       const record = await run.completion;
       return runResult(record as Record<string, any>);
     }
-    const record = await runStore.get(runId);
+    let record = await runStore.get(runId);
     if (!record) throw new Error(`No command run found for ID ${runId}`);
+    const pid = typeof record.pid === "number" ? record.pid : undefined;
+    if (pid !== undefined && isNonTerminal(record.state)) {
+      if (pidAlive(pid)) {
+        await waitForPidExit(pid);
+        record = (await runStore.get(runId)) ?? record;
+      }
+      if (isNonTerminal(record.state)) {
+        const lastState = record.state as string;
+        record = await runStore.update(runId, {
+          state: "failed",
+          lastState,
+          errorText: `Process ${pid} exited while the server was not attached`,
+          finishedAt: new Date().toISOString(),
+        });
+      }
+    }
     return runResult(record as Record<string, any>);
   }
 
@@ -201,15 +276,7 @@ export function createCommandBackend(
     }
 
     run.cancelRequested = true;
-    try {
-      if (process.platform !== "win32" && run.child.pid) {
-        process.kill(-run.child.pid, "SIGTERM");
-      } else {
-        run.child.kill("SIGTERM");
-      }
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
-    }
+    killTree(run.child, "SIGTERM");
     // Wait for a terminal child close, escalating to SIGKILL after the grace
     // window so the stored state and wait() reach terminal without polling.
     const closed = await Promise.race([
@@ -220,15 +287,7 @@ export function createCommandBackend(
       }),
     ]);
     if (!closed) {
-      try {
-        if (process.platform !== "win32" && run.child.pid) {
-          process.kill(-run.child.pid, CANCEL_ESCALATION_SIGNAL);
-        } else {
-          run.child.kill(CANCEL_ESCALATION_SIGNAL);
-        }
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
-      }
+      killTree(run.child, CANCEL_ESCALATION_SIGNAL);
       await run.completion.catch(() => {});
     }
     const record = await runStore.get(runId);
@@ -320,6 +379,18 @@ function withTimeout<T>(promise: Promise<T>, timeoutMs: unknown, onTimeout: () =
   });
 }
 
+function killTree(child: ReturnType<typeof spawnProcess>, signal: NodeJS.Signals) {
+  try {
+    if (process.platform !== "win32" && child.pid) {
+      process.kill(-child.pid, signal);
+    } else {
+      child.kill(signal);
+    }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+  }
+}
+
 function commandFailure(result: CaptureResult): string {
   const detail = result.stderr ? `: ${result.stderr}` : "";
   return `Configured command failed with exit code ${result.exitCode}${detail}`;
@@ -330,6 +401,7 @@ function runResult(record: Record<string, any>) {
     runId: record.id,
     ...(typeof record.sessionId === "string" ? { sessionId: record.sessionId } : {}),
     state: record.state,
+    ...(typeof record.lastState === "string" ? { lastState: record.lastState } : {}),
     text: redactSecrets(record.resultText ?? ""),
     error: redactSecrets(record.errorText ?? ""),
     exitCode: record.exitCode,
