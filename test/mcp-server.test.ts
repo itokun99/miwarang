@@ -195,4 +195,54 @@ describe("miwarang MCP stdio server", () => {
     expect(frame(frames, 2).result.content[0].text).toContain("MCP_OK");
     child.kill("SIGTERM");
   }, 20000);
+  test("cancels an in-flight foreground call and replies with a cancelled error", async () => {
+    const marker = join(await mkdtemp(join(tmpdir(), "miwarang-cancel-")), "pid");
+    const configPath = await makeConfig({
+      backends: {
+        slow: {
+          type: "command",
+          command: process.execPath,
+          args: [
+            "-e",
+            `require('fs').writeFileSync(${JSON.stringify(marker)}, String(process.pid)); setTimeout(() => {}, 60000)`,
+          ],
+          promptInput: "argument",
+          timeoutMs: 60000,
+        },
+      },
+      delegation: ["slow"],
+    });
+    const { child, frames, send } = startServer(configPath);
+    send({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "miwarang_delegate", arguments: { prompt: "wait" } } });
+    const { existsSync, readFileSync } = await import("node:fs");
+    await until(() => existsSync(marker), 5000);
+    const pid = Number(readFileSync(marker, "utf8"));
+    send({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: 1 } });
+    await until(() => frames.some((f) => f.id === 1), 5000);
+    expect(frame(frames, 1).error?.message).toMatch(/cancelled/i);
+    await until(() => {
+      try {
+        process.kill(pid, 0);
+        return false;
+      } catch {
+        return true;
+      }
+    }, 5000);
+    child.kill("SIGTERM");
+  }, 20000);
+  test("emits progress notifications carrying the client token", async () => {
+    const configPath = await makeConfig();
+    const { child, frames, send } = startServer(configPath);
+    send({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: { name: "miwarang_delegate", arguments: { prompt: "hi" }, _meta: { progressToken: "tok-123" } },
+    });
+    await until(() => frames.some((f) => f.id === 1));
+    const progress = frames.filter((f) => f.method === "notifications/progress");
+    expect(progress.length).toBeGreaterThan(0);
+    expect(progress.every((f) => f.params.progressToken === "tok-123")).toBe(true);
+    child.kill("SIGTERM");
+  }, 15000);
 });

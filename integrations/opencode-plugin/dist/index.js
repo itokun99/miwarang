@@ -234,18 +234,36 @@ function createCommandBackend(config, dependencies = {}) {
   const runStore = dependencies.runStore ?? new RunStore;
   const active = new Map;
   async function runForeground(request) {
+    if (request.signal?.aborted)
+      throw new Error("Delegated run cancelled");
     const invocation = buildCommandInvocation(config, request);
     const child = spawn(invocation.command, invocation.args, {
       cwd: invocation.cwd,
+      detached: process.platform !== "win32",
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true
     });
     const result = captureChild(child, invocation.input, request.onUpdate);
-    const completed = await withTimeout(result, invocation.timeoutMs, () => child.kill("SIGTERM"));
-    if (completed.exitCode !== 0) {
-      throw new Error(commandFailure(completed));
+    let escalation;
+    const onAbort = () => {
+      killTree(child, "SIGTERM");
+      escalation = setTimeout(() => killTree(child, CANCEL_ESCALATION_SIGNAL), CANCEL_GRACE_MS);
+      escalation.unref?.();
+    };
+    request.signal?.addEventListener("abort", onAbort, { once: true });
+    try {
+      const completed = await withTimeout(result, invocation.timeoutMs, () => killTree(child, "SIGTERM"));
+      if (request.signal?.aborted)
+        throw new Error("Delegated run cancelled");
+      if (completed.exitCode !== 0) {
+        throw new Error(commandFailure(completed));
+      }
+      return { text: redactSecrets(completed.stdout), exitCode: 0, signal: completed.signal };
+    } finally {
+      if (escalation)
+        clearTimeout(escalation);
+      request.signal?.removeEventListener("abort", onAbort);
     }
-    return { text: redactSecrets(completed.stdout), exitCode: 0, signal: completed.signal };
   }
   async function start(request) {
     const invocation = buildCommandInvocation(config, request);
@@ -324,16 +342,7 @@ function createCommandBackend(config, dependencies = {}) {
       };
     }
     run.cancelRequested = true;
-    try {
-      if (process.platform !== "win32" && run.child.pid) {
-        process.kill(-run.child.pid, "SIGTERM");
-      } else {
-        run.child.kill("SIGTERM");
-      }
-    } catch (error) {
-      if (error.code !== "ESRCH")
-        throw error;
-    }
+    killTree(run.child, "SIGTERM");
     const closed = await Promise.race([
       run.completion.then(() => true).catch(() => true),
       new Promise((resolve) => {
@@ -342,16 +351,7 @@ function createCommandBackend(config, dependencies = {}) {
       })
     ]);
     if (!closed) {
-      try {
-        if (process.platform !== "win32" && run.child.pid) {
-          process.kill(-run.child.pid, CANCEL_ESCALATION_SIGNAL);
-        } else {
-          run.child.kill(CANCEL_ESCALATION_SIGNAL);
-        }
-      } catch (error) {
-        if (error.code !== "ESRCH")
-          throw error;
-      }
+      killTree(run.child, CANCEL_ESCALATION_SIGNAL);
       await run.completion.catch(() => {});
     }
     const record = await runStore.get(runId);
@@ -434,6 +434,18 @@ function withTimeout(promise, timeoutMs, onTimeout) {
       reject(error);
     });
   });
+}
+function killTree(child, signal) {
+  try {
+    if (process.platform !== "win32" && child.pid) {
+      process.kill(-child.pid, signal);
+    } else {
+      child.kill(signal);
+    }
+  } catch (error) {
+    if (error.code !== "ESRCH")
+      throw error;
+  }
 }
 function commandFailure(result) {
   const detail = result.stderr ? `: ${result.stderr}` : "";
@@ -842,7 +854,7 @@ function redact(text) {
 var GENERIC_PROVIDER_PATTERN = /(?:quota|rate ?limit|usage limit|5-hour|weekly limit|credits exhausted|insufficient (?:quota|credits)|too many requests|429)/i;
 var DEFAULT_PROVIDER_EXIT_CODES = [429, 402, 403];
 async function executeDelegate(config, backends, request) {
-  const { prompt, backend: backendOverride, mode, cwd } = request;
+  const { prompt, backend: backendOverride, mode, cwd, signal } = request;
   if (typeof prompt !== "string" || !prompt) {
     throw new Error("Delegated task prompt must be a non-empty string");
   }
@@ -870,6 +882,7 @@ async function executeDelegate(config, backends, request) {
     const backendRequest = {
       cwd,
       prompt,
+      signal,
       onUpdate: request.onUpdate,
       ...backend.agent !== undefined ? { agent: backend.agent } : {}
     };
@@ -1096,6 +1109,7 @@ function createMiwarangService({
         mode: input.mode ?? "foreground",
         backend: input.backend,
         cwd: input.cwd ?? ctx.cwd ?? process.cwd(),
+        signal: input.signal,
         onUpdate: input.onUpdate
       });
       const { result, selected, mode, resolvedVia } = execution;

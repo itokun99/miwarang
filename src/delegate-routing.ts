@@ -14,6 +14,7 @@ export interface DelegateRequest {
   mode: "foreground" | "background";
   backend?: string;
   cwd?: string;
+  signal?: AbortSignal;
   onUpdate?: (delta: string) => void;
 }
 
@@ -43,7 +44,7 @@ export async function executeDelegate(
   resolvedVia: string;
   mode: string;
 }> {
-  const { prompt, backend: backendOverride, mode, cwd } = request;
+  const { prompt, backend: backendOverride, mode, cwd, signal } = request;
   if (typeof prompt !== "string" || !prompt) {
     throw new Error("Delegated task prompt must be a non-empty string");
   }
@@ -71,6 +72,7 @@ export async function executeDelegate(
     const backendRequest = {
       cwd,
       prompt,
+      signal,
       onUpdate: request.onUpdate,
       ...(backend.agent !== undefined ? { agent: backend.agent } : {}),
     };

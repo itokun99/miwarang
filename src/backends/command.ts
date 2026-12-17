@@ -24,6 +24,7 @@ export interface CommandRequest {
   agent?: string;
   cwd?: string;
   onUpdate?: (delta: string) => void;
+  signal?: AbortSignal;
 }
 
 export interface Invocation {
@@ -102,18 +103,33 @@ export function createCommandBackend(
   const active = new Map<string, ActiveRun>();
 
   async function runForeground(request: CommandRequest) {
+    if (request.signal?.aborted) throw new Error("Delegated run cancelled");
     const invocation = buildCommandInvocation(config, request);
     const child = spawn(invocation.command, invocation.args, {
       cwd: invocation.cwd,
+      detached: process.platform !== "win32",
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
     });
     const result = captureChild(child, invocation.input, request.onUpdate);
-    const completed = await withTimeout(result, invocation.timeoutMs, () => child.kill("SIGTERM"));
-    if (completed.exitCode !== 0) {
-      throw new Error(commandFailure(completed));
+    let escalation: ReturnType<typeof setTimeout> | undefined;
+    const onAbort = () => {
+      killTree(child, "SIGTERM");
+      escalation = setTimeout(() => killTree(child, CANCEL_ESCALATION_SIGNAL), CANCEL_GRACE_MS);
+      escalation.unref?.();
+    };
+    request.signal?.addEventListener("abort", onAbort, { once: true });
+    try {
+      const completed = await withTimeout(result, invocation.timeoutMs, () => killTree(child, "SIGTERM"));
+      if (request.signal?.aborted) throw new Error("Delegated run cancelled");
+      if (completed.exitCode !== 0) {
+        throw new Error(commandFailure(completed));
+      }
+      return { text: redactSecrets(completed.stdout), exitCode: 0, signal: completed.signal };
+    } finally {
+      if (escalation) clearTimeout(escalation);
+      request.signal?.removeEventListener("abort", onAbort);
     }
-    return { text: redactSecrets(completed.stdout), exitCode: 0, signal: completed.signal };
   }
 
   async function start(request: CommandRequest) {
@@ -201,15 +217,7 @@ export function createCommandBackend(
     }
 
     run.cancelRequested = true;
-    try {
-      if (process.platform !== "win32" && run.child.pid) {
-        process.kill(-run.child.pid, "SIGTERM");
-      } else {
-        run.child.kill("SIGTERM");
-      }
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
-    }
+    killTree(run.child, "SIGTERM");
     // Wait for a terminal child close, escalating to SIGKILL after the grace
     // window so the stored state and wait() reach terminal without polling.
     const closed = await Promise.race([
@@ -220,15 +228,7 @@ export function createCommandBackend(
       }),
     ]);
     if (!closed) {
-      try {
-        if (process.platform !== "win32" && run.child.pid) {
-          process.kill(-run.child.pid, CANCEL_ESCALATION_SIGNAL);
-        } else {
-          run.child.kill(CANCEL_ESCALATION_SIGNAL);
-        }
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
-      }
+      killTree(run.child, CANCEL_ESCALATION_SIGNAL);
       await run.completion.catch(() => {});
     }
     const record = await runStore.get(runId);
@@ -318,6 +318,18 @@ function withTimeout<T>(promise: Promise<T>, timeoutMs: unknown, onTimeout: () =
       },
     );
   });
+}
+
+function killTree(child: ReturnType<typeof spawnProcess>, signal: NodeJS.Signals) {
+  try {
+    if (process.platform !== "win32" && child.pid) {
+      process.kill(-child.pid, signal);
+    } else {
+      child.kill(signal);
+    }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+  }
 }
 
 function commandFailure(result: CaptureResult): string {
