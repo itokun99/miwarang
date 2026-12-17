@@ -1,5 +1,24 @@
 # How delegation works
 
+```text
+calling agent
+  │  miwarang_delegate(prompt)
+  ▼
+Miwarang
+  │  walks the `delegation` chain, in order
+  ▼
+backend 1 ── provider failure ──▶ backend 2
+  │         (quota, 429, session)        │
+  └──────────────┬───────────────────────┘
+                 ▼
+   result returns to the caller, which
+   validates it
+```
+
+Background runs short-circuit that path: `miwarang_delegate` returns a
+`runId` as soon as the backend starts, and the caller later collects the
+terminal result with `miwarang_wait` or stops it with `miwarang_cancel`.
+
 1. The calling agent invokes `miwarang_delegate` with a `prompt` (plus optional
    `mode`, `backend`, `cwd`).
 2. Miwarang walks the configured `delegation` chain in order and hands the
@@ -37,5 +56,5 @@ and validate results. Track them with:
 There is no separate DAG watch process to become orphaned; the main agent can
 start multiple background delegations and wait for each returned ID.
 
-See the [tools reference[../reference/tools](../reference/tools) for the exact contract and
+See the [tools reference](../reference/tools.md) for the exact contract and
 [lifecycle](../reference/lifecycle.md) for terminal states and troubleshooting.

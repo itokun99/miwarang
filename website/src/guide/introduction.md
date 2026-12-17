@@ -17,6 +17,31 @@ model and agent. Miwarang never selects a model and never runs an agent itself.
 
 There are no routes and no targets: the prompt is the contract.
 
+## Why one primary harness
+
+Most agent setups drift toward *harness hopping*: switch to Claude Code for
+Claude, to Codex CLI for GPT, back again for a sub-agent. Each switch costs
+context, changes the tool schema and the execution loop, and adds
+configuration friction. Miwarang takes the other side of that trade: you keep
+one primary harness, and it orchestrates the work.
+
+- **Harness and model are separate concerns.** Miwarang locks in no global
+  model. Each harness keeps owning its model choice, its sub-agent routing,
+  and the plugins or extensions installed in it.
+- **Context stays consistent across delegations.** Because the primary harness
+  does not change mid-flow, tool definitions, execution state, and context
+  carry over between delegated tasks. Per-task and per-sub-agent model choice
+  still follows each harness's capabilities and the user's own gateway or
+  router.
+- **The prompt is the contract.** There are no routes and no model lists: a
+  delegation is a complete prompt handed to the next backend in the chain, and
+  the harness decides how to execute it.
+
+Multi-harness orchestrators such as [T3 Code](https://t3.codes/) and
+[Orca](https://orca.dev/) solve a different problem: running many CLIs or
+worktrees in parallel. Miwarang focuses on smooth delegation inside one
+primary harness, with model autonomy left to each harness.
+
 ## Where it runs
 
 It ships in four shapes backed by one core:
