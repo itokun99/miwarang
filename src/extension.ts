@@ -117,10 +117,21 @@ export function setupExtension(
       "Use miwarang_wait or miwarang_cancel with the returned run ID for background work. Background delegations are tracked automatically: the session status line lists active runs, /miwarang shows the full table, and miwarang_wait returns the terminal result.",
     ],
     parameters: Type.Object({
-      prompt: Type.String({
-        description:
-          "Required. Complete delegated task, preserving the original constraints and acceptance criteria.",
-      }),
+      prompt: Type.Optional(
+        Type.String({
+          description:
+            "Required unless tasks is given. Complete delegated task, preserving the original constraints and acceptance criteria.",
+        }),
+      ),
+      tasks: Type.Optional(
+        Type.Array(
+          Type.Object({
+            prompt: Type.String(),
+            backend: Type.Optional(Type.String()),
+            hand: Type.Optional(Type.String()),
+          }),
+        ),
+      ),
       mode: Type.Optional(
         Type.Union(
           [Type.Literal("foreground"), Type.Literal("background")],
@@ -161,7 +172,8 @@ export function setupExtension(
     async execute(
       _toolCallId: string,
       params: {
-        prompt: string;
+        prompt?: string;
+        tasks?: Array<{ prompt: string; backend?: string; hand?: string }>;
         mode?: "foreground" | "background";
         backend?: string;
         cwd?: string;
@@ -176,7 +188,8 @@ export function setupExtension(
       syncStatus(ctx);
       const { text, details } = await service.delegate(
         {
-          prompt: params.prompt,
+          prompt: params.prompt ?? "",
+          tasks: params.tasks,
           mode: params.mode,
           backend: params.backend,
           hand: params.hand,

@@ -23,6 +23,7 @@ export interface MiwarangConfig {
   backends: Record<string, BackendConfig>;
   delegation: string[];
   runsDirectory?: string;
+  maxConcurrency?: number;
   [key: string]: unknown;
 }
 
@@ -71,6 +72,12 @@ export function validateConfig(config: MiwarangConfig): void {
   }
   if (!config.backends || typeof config.backends !== "object" || Array.isArray(config.backends)) {
     throw new Error("Miwarang config must define a backends object");
+  }
+  if (
+    config.maxConcurrency !== undefined &&
+    (!Number.isInteger(config.maxConcurrency) || (config.maxConcurrency as number) < 1)
+  ) {
+    throw new Error("Miwarang config maxConcurrency must be a positive integer");
   }
   const backendIds = Object.keys(config.backends);
   if (!backendIds.length) {

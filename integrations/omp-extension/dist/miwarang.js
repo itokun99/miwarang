@@ -359,6 +359,9 @@ function validateConfig(config) {
   if (!config.backends || typeof config.backends !== "object" || Array.isArray(config.backends)) {
     throw new Error("Miwarang config must define a backends object");
   }
+  if (config.maxConcurrency !== undefined && (!Number.isInteger(config.maxConcurrency) || config.maxConcurrency < 1)) {
+    throw new Error("Miwarang config maxConcurrency must be a positive integer");
+  }
   const backendIds = Object.keys(config.backends);
   if (!backendIds.length) {
     throw new Error("Miwarang config must define at least one backend");
@@ -1454,48 +1457,99 @@ function createMiwarangService({
   store,
   onRunTracked
 }) {
+  async function delegateOne(input, ctx) {
+    const execution = await executeDelegate(config, backends, {
+      prompt: input.prompt,
+      mode: input.mode,
+      backend: input.backend,
+      cwd: input.cwd ?? ctx.cwd ?? process.cwd(),
+      hand: input.hand,
+      resume: input.resume,
+      sessionId: input.sessionId,
+      signal: input.signal,
+      onUpdate: input.onUpdate
+    });
+    const { result, selected, mode, resolvedVia } = execution;
+    const envelope = buildEnvelope({
+      result,
+      backend: selected.backendId,
+      agent: selected.agent,
+      fallbackIndex: selected.index,
+      resolvedVia,
+      mode
+    });
+    if (mode === "background") {
+      const id = result.sessionId ?? result.runId;
+      const run = {
+        id,
+        backend: selected.backendId,
+        backendType: selected.backend.type,
+        startedAt: Date.now(),
+        ...ctx.sessionId !== undefined ? { omoThreadId: ctx.sessionId } : {}
+      };
+      tracker.track(run);
+      onRunTracked?.(run);
+      return {
+        text: `Started background delegation (${id}).`,
+        details: {
+          ...envelope,
+          ...ctx.sessionId !== undefined ? { omoThreadId: ctx.sessionId } : {}
+        }
+      };
+    }
+    return { text: result.text ?? "", details: envelope };
+  }
   return {
     async delegate(input, ctx = {}) {
-      const execution = await executeDelegate(config, backends, {
+      if (Array.isArray(input.tasks)) {
+        const tasks = input.tasks;
+        if (!tasks.length)
+          throw new Error("tasks must be a non-empty array");
+        const limit = Math.max(1, config.maxConcurrency ?? 4);
+        const outcomes = new Array(tasks.length);
+        let next = 0;
+        async function worker() {
+          while (next < tasks.length) {
+            const index = next++;
+            const task = tasks[index];
+            try {
+              const item = await delegateOne({
+                prompt: task.prompt,
+                mode: input.mode ?? "foreground",
+                backend: task.backend,
+                hand: task.hand,
+                cwd: input.cwd,
+                signal: input.signal,
+                onUpdate: input.onUpdate
+              }, ctx);
+              outcomes[index] = { ok: true, text: item.text, details: item.details };
+            } catch (error) {
+              outcomes[index] = { ok: false, error: error.message };
+            }
+          }
+        }
+        await Promise.all(Array.from({ length: Math.min(limit, tasks.length) }, worker));
+        const succeeded = outcomes.filter((o) => o.ok).length;
+        return {
+          text: outcomes.map((o, i) => o.ok ? `[${i}] ok: ${o.text ?? ""}` : `[${i}] error: ${o.error}`).join(`
+`),
+          details: { tasks: outcomes, succeeded, failed: outcomes.length - succeeded }
+        };
+      }
+      if (typeof input.prompt !== "string") {
+        throw new Error("Delegated task prompt must be a non-empty string");
+      }
+      return delegateOne({
         prompt: input.prompt,
         mode: input.mode ?? "foreground",
         backend: input.backend,
-        cwd: input.cwd ?? ctx.cwd ?? process.cwd(),
+        cwd: input.cwd,
         hand: input.hand,
         resume: input.resume,
         sessionId: input.sessionId,
         signal: input.signal,
         onUpdate: input.onUpdate
-      });
-      const { result, selected, mode, resolvedVia } = execution;
-      const envelope = buildEnvelope({
-        result,
-        backend: selected.backendId,
-        agent: selected.agent,
-        fallbackIndex: selected.index,
-        resolvedVia,
-        mode
-      });
-      if (mode === "background") {
-        const id = result.sessionId ?? result.runId;
-        const run = {
-          id,
-          backend: selected.backendId,
-          backendType: selected.backend.type,
-          startedAt: Date.now(),
-          ...ctx.sessionId !== undefined ? { omoThreadId: ctx.sessionId } : {}
-        };
-        tracker.track(run);
-        onRunTracked?.(run);
-        return {
-          text: `Started background delegation (${id}).`,
-          details: {
-            ...envelope,
-            ...ctx.sessionId !== undefined ? { omoThreadId: ctx.sessionId } : {}
-          }
-        };
-      }
-      return { text: result.text ?? "", details: envelope };
+      }, ctx);
     },
     async wait(input, ctx = {}) {
       const id = serviceId(input);

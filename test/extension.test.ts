@@ -10,7 +10,8 @@ describe("Senpi extension registration", () => {
       "miwarang_wait",
       "miwarang_cancel",
     ]);
-    expect(tools.get("miwarang_delegate").parameters.required).toEqual(["prompt"]);
+    expect(tools.get("miwarang_delegate").parameters.properties.prompt).toBeDefined();
+    expect(tools.get("miwarang_delegate").parameters.properties.tasks).toBeDefined();
   });
 
   test("delegates by prompt through the primary backend with its configured agent", async () => {

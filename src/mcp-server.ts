@@ -67,7 +67,20 @@ const TOOLS = [
     inputSchema: {
       type: "object",
       properties: {
-        prompt: { type: "string", description: "Required. Complete delegated task, preserving the original constraints and acceptance criteria." },
+        prompt: { type: "string", description: "Required unless tasks is given. Complete delegated task, preserving the original constraints and acceptance criteria." },
+        tasks: {
+          type: "array",
+          description: "Optional fan-out: each item {prompt, backend?, hand?} runs independently; result items are ok or error in input order.",
+          items: {
+            type: "object",
+            properties: {
+              prompt: { type: "string" },
+              backend: { type: "string" },
+              hand: { type: "string" },
+            },
+            required: ["prompt"],
+          },
+        },
         mode: { type: "string", enum: ["foreground", "background"], description: "Optional. Defaults to foreground. Use background only for asynchronous work." },
         backend: { type: "string", description: "Optional harness override. Omit to follow the configured delegation chain." },
         cwd: { type: "string", description: "Optional absolute project directory. Omit to inherit the server's working directory." },
@@ -76,7 +89,6 @@ const TOOLS = [
         sessionId: { type: "string", description: "Optional stored session ID to resume when resume is true." },
         output_contract: OUTPUT_CONTRACT_PROPERTY,
       },
-      required: ["prompt"],
     },
   },
   {

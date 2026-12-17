@@ -247,6 +247,39 @@ describe("miwarang MCP stdio server", () => {
     expect(progress.every((f) => f.params.progressToken === "tok-123")).toBe(true);
     child.kill("SIGTERM");
   }, 15000);
+  test("fan-out runs tasks independently and preserves input order with partial errors", async () => {
+    const configPath = await makeConfig({
+      backends: {
+        good: { type: "command", command: "echo", args: ["OK"], promptInput: "argument" },
+        bad: { type: "command", command: process.execPath, args: ["-e", "process.exit(3)"], promptInput: "argument" },
+      },
+      delegation: ["good"],
+    });
+    const { child, frames, send } = startServer(configPath);
+    send({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: {
+        name: "miwarang_delegate",
+        arguments: {
+          tasks: [
+            { prompt: "first" },
+            { prompt: "second", backend: "bad" },
+            { prompt: "third" },
+          ],
+          output_contract: "json",
+        },
+      },
+    });
+    await until(() => frames.some((f) => f.id === 1), 10000);
+    const result = JSON.parse(frame(frames, 1).result.content[0].text);
+    expect(result.tasks.map((t: any) => t.ok)).toEqual([true, false, true]);
+    expect(result.tasks[1].error).toMatch(/exit code 3/);
+    expect(result.succeeded).toBe(2);
+    expect(result.failed).toBe(1);
+    child.kill("SIGTERM");
+  }, 20000);
   test("re-attaches to a background run after server restart and fails a dead pid", async () => {
     const configPath = await makeConfig({
       backends: {
