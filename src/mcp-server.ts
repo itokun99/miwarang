@@ -12,6 +12,7 @@ import { createKomaBackend } from "./backends/koma.ts";
 import { RunStore } from "./runs/store.ts";
 import { createMiwarangService } from "./service.ts";
 import { createRunTracker } from "./watch.ts";
+import { redactSecrets } from "./redact.ts";
 import type { MiwarangConfig, BackendConfig } from "./config.ts";
 import type { BackendAdapter } from "./delegate-routing.ts";
 
@@ -48,6 +49,16 @@ function createBackend(id: string, backend: BackendConfig, store: RunStore): Bac
   throw new Error(`Unknown backend type ${backend.type} for ${id}`);
 }
 
+const OUTPUT_CONTRACTS = ["full", "summary", "json"] as const;
+type OutputContract = (typeof OUTPUT_CONTRACTS)[number];
+const SUMMARY_LIMIT = 4096;
+const OUTPUT_CONTRACT_PROPERTY = {
+  type: "string",
+  enum: [...OUTPUT_CONTRACTS],
+  description:
+    "Optional. full (default) returns the text plus JSON details; summary returns the redacted text capped to the last 4 KB; json returns only the structured details.",
+};
+
 const TOOLS = [
   {
     name: "miwarang_delegate",
@@ -60,6 +71,7 @@ const TOOLS = [
         mode: { type: "string", enum: ["foreground", "background"], description: "Optional. Defaults to foreground. Use background only for asynchronous work." },
         backend: { type: "string", description: "Optional harness override. Omit to follow the configured delegation chain." },
         cwd: { type: "string", description: "Optional absolute project directory. Omit to inherit the server's working directory." },
+        output_contract: OUTPUT_CONTRACT_PROPERTY,
       },
       required: ["prompt"],
     },
@@ -71,9 +83,10 @@ const TOOLS = [
       type: "object",
       properties: {
         runId: { type: "string", description: "Run ID returned by miwarang_delegate." },
+        sessionId: { type: "string", description: "Harness session ID returned by miwarang_delegate (alternative to runId)." },
         backend: { type: "string", description: "Optional backend override." },
+        output_contract: OUTPUT_CONTRACT_PROPERTY,
       },
-      required: ["runId"],
     },
   },
   {
@@ -83,14 +96,34 @@ const TOOLS = [
       type: "object",
       properties: {
         runId: { type: "string", description: "Run ID returned by miwarang_delegate." },
+        sessionId: { type: "string", description: "Harness session ID returned by miwarang_delegate (alternative to runId)." },
         backend: { type: "string", description: "Optional backend override." },
+        output_contract: OUTPUT_CONTRACT_PROPERTY,
       },
-      required: ["runId"],
     },
   },
 ] as const;
 
-function toolResult(text: string, details: Record<string, unknown>) {
+function outputContract(value: unknown): OutputContract {
+  if (value === undefined) return "full";
+  if (typeof value === "string" && (OUTPUT_CONTRACTS as readonly string[]).includes(value)) {
+    return value as OutputContract;
+  }
+  throw new Error(`output_contract must be one of ${OUTPUT_CONTRACTS.join(", ")}; got ${String(value)}`);
+}
+
+function toolResult(text: string, details: Record<string, unknown>, contract: OutputContract = "full") {
+  if (contract === "json") {
+    return { content: [{ type: "text", text: JSON.stringify(details, null, 2) }] };
+  }
+  if (contract === "summary") {
+    const clean = redactSecrets(text);
+    const body =
+      clean.length > SUMMARY_LIMIT
+        ? `[truncated: showing the last ${SUMMARY_LIMIT} of ${clean.length} characters]\n${clean.slice(-SUMMARY_LIMIT)}`
+        : clean;
+    return { content: [{ type: "text", text: body }] };
+  }
   return {
     content: [{ type: "text", text: `${text}\n\n${JSON.stringify(details, null, 2)}` }],
   };
@@ -134,18 +167,19 @@ async function main() {
     if (method === "tools/call") {
       const name = params?.name;
       const args = params?.arguments ?? {};
+      const contract = outputContract(args.output_contract);
       const ctx = { cwd: process.cwd() };
       if (name === "miwarang_delegate") {
         const { text, details } = await service.delegate(args, ctx);
-        return toolResult(text, details);
+        return toolResult(text, details, contract);
       }
       if (name === "miwarang_wait") {
         const { text, details } = await service.wait(args, ctx);
-        return toolResult(text, details);
+        return toolResult(text, details, contract);
       }
       if (name === "miwarang_cancel") {
         const { text, details } = await service.cancel(args, ctx);
-        return toolResult(text, details);
+        return toolResult(text, details, contract);
       }
       throw new Error(`Unknown tool ${name}`);
     }
