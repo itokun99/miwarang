@@ -10,6 +10,7 @@ import { loadConfig } from "./config.ts";
 import { createCommandBackend } from "./backends/command.ts";
 import { createKomaBackend } from "./backends/koma.ts";
 import { RunStore } from "./runs/store.ts";
+import { recoverRuns } from "./runs/recovery.ts";
 import { createMiwarangService } from "./service.ts";
 import { createRunTracker } from "./watch.ts";
 import { redactSecrets } from "./redact.ts";
@@ -148,23 +149,7 @@ async function main() {
   const configPath = process.env.MIWARANG_CONFIG ?? join(homedir(), ".config/miwarang/config.json");
   const config = await loadConfig(configPath);
   const store = new RunStore({ directory: config.runsDirectory });
-  for (const record of await store.list()) {
-    if (typeof record.pid === "number" && !["completed", "failed", "cancelled"].includes(record.state as string)) {
-      let alive = true;
-      try {
-        process.kill(record.pid, 0);
-      } catch (error) {
-        alive = (error as NodeJS.ErrnoException).code === "EPERM";
-      }
-      if (!alive) {
-        await store.update(record.id, {
-          state: "failed",
-          lastState: record.state,
-          finishedAt: new Date().toISOString(),
-        });
-      }
-    }
-  }
+  await recoverRuns(store);
   const tracker = createRunTracker({
     readCommandState: async (id) => (await store.get(id))?.state as string | undefined,
   });

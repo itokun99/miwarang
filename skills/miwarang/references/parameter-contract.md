@@ -4,15 +4,29 @@
 
 ```ts
 miwarang_delegate({
-  prompt: string,
+  prompt?: string,
+  tasks?: Array<{ prompt: string, backend?: string, hand?: string }>,
   mode?: "foreground" | "background",
   backend?: string,
   cwd?: string,
+  hand?: string,
+  resume?: boolean,
+  sessionId?: string,
+  output_contract?: "full" | "summary" | "json",
 })
 ```
 
-- `prompt` is required. Preserve the full task, constraints, and acceptance
-  criteria.
+- `prompt` is required unless `tasks` is given. Preserve the full task,
+  constraints, and acceptance criteria.
+- `tasks` fans out independent delegations concurrently; a per-item error
+  never fails the aggregate call, and result order matches input order.
+- `hand` targets a remote execution node. The backend must declare the
+  `hand` capability; otherwise the call fails naming the backend.
+- `resume: true` continues a stored session given in `sessionId` as a new
+  turn. It requires the backend to configure `resumeArgs`; without it the
+  call fails explicitly.
+- `output_contract` defaults to `full`; `summary` caps the redacted text at
+  4 KB and `json` returns only the structured details.
 - `mode` defaults to `foreground`.
 - `backend` is optional. Omit it to follow the configured delegation chain.
   Setting it explicitly selects only that backend for this call.
@@ -24,8 +38,8 @@ miwarang_delegate({
 Senpi/OMO, OpenCode, and MCP expose separate tools:
 
 ```ts
-miwarang_wait({ runId: string, backend?: string })
-miwarang_cancel({ runId: string, backend?: string })
+miwarang_wait({ runId?: string, sessionId?: string, backend?: string })
+miwarang_cancel({ runId?: string, sessionId?: string, backend?: string })
 ```
 
 Pi and OMP expose the same operations through their single `miwarang` tool:

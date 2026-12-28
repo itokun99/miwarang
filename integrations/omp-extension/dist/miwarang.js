@@ -317,7 +317,7 @@ var integerKeyPattern = new RegExp("^(?:0|[1-9][0-9]*)$");
 var NumericKeyPattern = new RegExp(IntegerKey);
 // integrations/omp-extension/miwarang.ts
 import { homedir as homedir2 } from "node:os";
-import { join as join2 } from "node:path";
+import { join as join3 } from "node:path";
 
 // src/config.ts
 import { readFile } from "node:fs/promises";
@@ -418,6 +418,7 @@ function validateBackend(id, backend) {
 
 // src/backends/command.ts
 import { spawn as spawnProcess } from "node:child_process";
+import { readFile as readFile4 } from "node:fs/promises";
 
 // src/runs/store.ts
 import { randomUUID } from "node:crypto";
@@ -534,10 +535,145 @@ function drain() {
   }
 }
 
-// src/backends/command.ts
-var MAX_CAPTURE_BYTES = 1024 * 1024;
-var CANCEL_GRACE_MS = 3000;
-var CANCEL_ESCALATION_SIGNAL = "SIGKILL";
+// src/backends/run-supervisor.ts
+var RUN_SUPERVISOR_SCRIPT = String.raw`
+const { spawn } = require("node:child_process");
+const fsp = require("node:fs/promises");
+
+const MAX_CAPTURE_BYTES = 1024 * 1024;
+const CANCEL_GRACE_MS = 2000;
+
+const appendCapped = (current, chunk) => {
+  const remaining = MAX_CAPTURE_BYTES - Buffer.byteLength(current, "utf8");
+  if (remaining <= 0) return current;
+  const bytes = Buffer.from(chunk, "utf8");
+  if (bytes.length <= remaining) return current + bytes.toString("utf8");
+  return current + bytes.subarray(0, remaining).toString("utf8") + "\n[output truncated]";
+};
+
+const redact = (text, patterns) => {
+  let value = String(text || "");
+  for (const p of patterns) {
+    value = value.replace(new RegExp(p.source, p.flags), "$1[redacted]");
+  }
+  return value;
+};
+
+const atomicWrite = async (path, value) => {
+  const temp = path + ".tmp";
+  await fsp.writeFile(temp, JSON.stringify(value), { encoding: "utf8", mode: 0o600 });
+  await fsp.rename(temp, path);
+};
+
+const killGroup = (child, signal) => {
+  try {
+    if (process.platform !== "win32" && child.pid) process.kill(-child.pid, signal);
+    else child.kill(signal);
+  } catch (error) {
+    if (error.code !== "ESRCH") throw error;
+  }
+};
+
+const readStdin = async () => {
+  if (process.stdin.isTTY) return "";
+  const chunks = [];
+  for await (const chunk of process.stdin) chunks.push(Buffer.from(chunk));
+  return Buffer.concat(chunks).toString("utf8");
+};
+
+const run = async () => {
+  const [specArg, resultPath, startedPath] = process.argv.slice(1);
+  let spec;
+  if (specArg.trim().startsWith("{")) {
+    spec = JSON.parse(specArg);
+  } else {
+    spec = JSON.parse(await fsp.readFile(specArg, "utf8"));
+    await fsp.rm(specArg, { force: true });
+  }
+
+  const input = await readStdin();
+  const child = spawn(spec.command, spec.args, {
+    cwd: spec.cwd,
+    detached: process.platform !== "win32",
+    stdio: ["pipe", "pipe", "pipe"],
+    windowsHide: true,
+  });
+
+  let stdout = "";
+  let stderr = "";
+  let cancelled = false;
+  let settled = false;
+
+  child.stdout.setEncoding("utf8");
+  child.stderr.setEncoding("utf8");
+  child.stdout.on("data", (chunk) => {
+    stdout = appendCapped(stdout, chunk);
+    try { process.stdout.write(chunk); } catch {}
+  });
+  child.stderr.on("data", (chunk) => {
+    stderr = appendCapped(stderr, chunk);
+    try { process.stderr.write(chunk); } catch {}
+  });
+  process.stdout.on("error", () => {});
+  process.stderr.on("error", () => {});
+
+  const writeFinal = async (state) => {
+    await atomicWrite(resultPath, state);
+  };
+
+  child.on("spawn", async () => {
+    await atomicWrite(startedPath, { pid: child.pid }).catch(() => {});
+  });
+
+  child.on("error", async (error) => {
+    if (settled) return;
+    settled = true;
+    await writeFinal({
+      exitCode: 1,
+      signal: null,
+      cancelled,
+      spawnFailed: true,
+      resultText: redact(stdout.trim(), spec.patterns || []),
+      errorText: redact(error.message, spec.patterns || []),
+    }).catch(() => {});
+    process.exit(0);
+  });
+
+  child.on("close", async (code, signal) => {
+    if (settled) return;
+    settled = true;
+    await writeFinal({
+      exitCode: Number.isInteger(code) ? code : signal ? 1 : 0,
+      signal: signal || null,
+      cancelled,
+      resultText: redact(stdout.trim(), spec.patterns || []),
+      errorText: redact(stderr.trim(), spec.patterns || []),
+    }).catch(() => {});
+    process.exit(0);
+  });
+
+  const onSignal = () => {
+    cancelled = true;
+    killGroup(child, "SIGTERM");
+    const escalation = setTimeout(() => killGroup(child, "SIGKILL"), CANCEL_GRACE_MS);
+    escalation.unref();
+  };
+  process.on("SIGTERM", onSignal);
+  process.on("SIGINT", onSignal);
+
+  if (child.stdin) child.stdin.end(input);
+};
+
+run().catch((error) => {
+  process.stderr.write(String((error && error.stack) || error) + "\n");
+  process.exit(1);
+});
+`;
+
+// src/runs/recovery.ts
+import { readFile as readFile3, rm as rm2 } from "node:fs/promises";
+import { join as join2 } from "node:path";
+import { tmpdir } from "node:os";
 var TERMINAL_STATES = new Set(["completed", "failed", "cancelled"]);
 var PID_POLL_MS = 100;
 function isNonTerminal(state) {
@@ -551,11 +687,103 @@ function pidAlive(pid) {
     return error.code === "EPERM";
   }
 }
-async function waitForPidExit(pid) {
-  while (pidAlive(pid)) {
+function artifactDirectory(store) {
+  return typeof store.directory === "string" ? store.directory : join2(tmpdir(), "miwarang-run-artifacts");
+}
+function resultPathFor(store, runId) {
+  return join2(artifactDirectory(store), `${runId}.result.json`);
+}
+function startedPathFor(store, runId) {
+  return join2(artifactDirectory(store), `${runId}.started.json`);
+}
+function hasArtifactDirectory(store) {
+  return typeof store.directory === "string";
+}
+async function readRunResult(store, runId) {
+  try {
+    const parsed = JSON.parse(await readFile3(resultPathFor(store, runId), "utf8"));
+    if (typeof parsed?.exitCode !== "number")
+      return;
+    return parsed;
+  } catch {
+    return;
+  }
+}
+async function clearRunResult(store, runId) {
+  await Promise.all([
+    rm2(resultPathFor(store, runId), { force: true }),
+    rm2(startedPathFor(store, runId), { force: true })
+  ]).catch(() => {});
+}
+function resultState(result) {
+  if (result.cancelled)
+    return "cancelled";
+  return result.exitCode === 0 ? "completed" : "failed";
+}
+async function applyFinalResult(store, runId, result) {
+  const updated = await store.update(runId, {
+    state: resultState(result),
+    exitCode: result.exitCode,
+    signal: result.signal,
+    resultText: result.resultText,
+    errorText: result.errorText,
+    finishedAt: new Date().toISOString()
+  });
+  await clearRunResult(store, runId);
+  return updated;
+}
+function ownerPid(record) {
+  if (typeof record.supervisorPid === "number")
+    return record.supervisorPid;
+  return typeof record.pid === "number" ? record.pid : undefined;
+}
+async function finalizeOrFail(store, record) {
+  if (!isNonTerminal(record.state))
+    return record;
+  const result = await readRunResult(store, record.id);
+  if (result)
+    return applyFinalResult(store, record.id, result);
+  return store.update(record.id, {
+    state: "failed",
+    lastState: record.state,
+    errorText: `Process ${String(record.pid ?? "unknown")} exited while the server was not attached`,
+    finishedAt: new Date().toISOString()
+  });
+}
+async function waitForOwnerExit(owner) {
+  if (owner === undefined)
+    return;
+  while (pidAlive(owner)) {
     await new Promise((resolve) => setTimeout(resolve, PID_POLL_MS));
   }
 }
+async function waitForRunResult(store, runId) {
+  let record = await store.get(runId);
+  if (!record)
+    throw new Error(`No command run found for ID ${runId}`);
+  if (!isNonTerminal(record.state))
+    return record;
+  await waitForOwnerExit(ownerPid(record));
+  const deadline = Date.now() + 1500;
+  while (Date.now() < deadline) {
+    const result = await readRunResult(store, runId);
+    if (result)
+      return applyFinalResult(store, runId, result);
+    record = await store.get(runId) ?? record;
+    if (!isNonTerminal(record.state))
+      return record;
+    await new Promise((resolve) => setTimeout(resolve, PID_POLL_MS));
+  }
+  record = await store.get(runId) ?? record;
+  if (!isNonTerminal(record.state))
+    return record;
+  return finalizeOrFail(store, record);
+}
+
+// src/backends/command.ts
+var MAX_CAPTURE_BYTES = 1024 * 1024;
+var CANCEL_GRACE_MS = 3000;
+var CANCEL_ESCALATION_SIGNAL = "SIGKILL";
 function buildCommandInvocation(config, request) {
   if (typeof config.command !== "string" || !config.command) {
     throw new Error("Command backend must define a command");
@@ -645,7 +873,15 @@ function createCommandBackend(config, dependencies = {}) {
       command: invocation.command,
       startedAt: new Date().toISOString()
     });
-    const child = spawn(invocation.command, invocation.args, {
+    const resultPath = resultPathFor(runStore, record.id);
+    const startedPath = startedPathFor(runStore, record.id);
+    const spec = {
+      command: invocation.command,
+      args: invocation.args,
+      cwd: invocation.cwd,
+      patterns: SECRET_PATTERNS.map((pattern) => ({ source: pattern.source, flags: pattern.flags }))
+    };
+    const child = spawn(process.execPath, ["-e", RUN_SUPERVISOR_SCRIPT, JSON.stringify(spec), resultPath, startedPath], {
       cwd: invocation.cwd,
       detached: process.platform !== "win32",
       stdio: ["pipe", "pipe", "pipe"],
@@ -661,9 +897,9 @@ function createCommandBackend(config, dependencies = {}) {
     run.completion = completed.then(async (result) => {
       await spawned;
       run.settled = true;
-      const state = run.cancelRequested ? "cancelled" : result.exitCode === 0 ? "completed" : "failed";
-      const updated = await runStore.update(record.id, {
-        state,
+      const final = await readRunResult(runStore, record.id);
+      const updated = final ? await applyFinalResult(runStore, record.id, final) : await runStore.update(record.id, {
+        state: run.cancelRequested ? "cancelled" : result.exitCode === 0 ? "completed" : "failed",
         exitCode: result.exitCode,
         signal: result.signal,
         resultText: redactSecrets(result.stdout),
@@ -684,7 +920,18 @@ function createCommandBackend(config, dependencies = {}) {
     });
     try {
       await waitForSpawn(child);
-      await runStore.update(record.id, { state: "running", pid: child.pid });
+      const handshake = await waitForSupervisorStart(runStore, record.id, child.pid);
+      if (handshake.spawnError) {
+        markSpawned();
+        run.cancelRequested = true;
+        await run.completion.catch(() => {});
+        throw new Error(redactSecrets(handshake.spawnError));
+      }
+      await runStore.update(record.id, {
+        state: "running",
+        pid: handshake.commandPid ?? child.pid,
+        supervisorPid: child.pid
+      });
       markSpawned();
       if (child.unref)
         child.unref();
@@ -702,33 +949,39 @@ function createCommandBackend(config, dependencies = {}) {
       const record = await run.completion;
       return runResult(record);
     }
-    let record = await runStore.get(runId);
-    if (!record)
-      throw new Error(`No command run found for ID ${runId}`);
-    const pid = typeof record.pid === "number" ? record.pid : undefined;
-    if (pid !== undefined && isNonTerminal(record.state)) {
-      if (pidAlive(pid)) {
-        await waitForPidExit(pid);
-        record = await runStore.get(runId) ?? record;
-      }
-      if (isNonTerminal(record.state)) {
-        const lastState = record.state;
-        record = await runStore.update(runId, {
-          state: "failed",
-          lastState,
-          errorText: `Process ${pid} exited while the server was not attached`,
-          finishedAt: new Date().toISOString()
-        });
-      }
-    }
+    const record = await waitForRunResult(runStore, runId);
     return runResult(record);
   }
   async function cancel(runId) {
     const run = active.get(runId);
-    if (!run) {
+    if (!run || run.settled) {
       const record = await runStore.get(runId);
       if (!record)
         throw new Error(`No command run found for ID ${runId}`);
+      const pid = typeof record.pid === "number" ? record.pid : undefined;
+      if (pid !== undefined && isNonTerminal(record.state) && pidAlive(pid)) {
+        const supervisorPid = typeof record.supervisorPid === "number" ? record.supervisorPid : undefined;
+        try {
+          if (supervisorPid !== undefined && pidAlive(supervisorPid)) {
+            process.kill(supervisorPid, "SIGTERM");
+          } else if (process.platform !== "win32") {
+            process.kill(-pid, "SIGTERM");
+          } else {
+            process.kill(pid, "SIGTERM");
+          }
+        } catch (error) {
+          if (error.code !== "ESRCH")
+            throw error;
+        }
+        const updated = await waitForRunResult(runStore, runId);
+        return {
+          runId,
+          state: updated.state,
+          exitCode: typeof updated.exitCode === "number" ? updated.exitCode : undefined,
+          signal: typeof updated.signal === "string" ? updated.signal : null,
+          cancelled: true
+        };
+      }
       return {
         runId,
         state: record.state,
@@ -813,6 +1066,28 @@ function waitForSpawn(child) {
     child.once("spawn", () => resolve());
     child.once("error", (error) => reject(error));
   });
+}
+async function waitForSupervisorStart(store, runId, deadlineMs = 2000) {
+  if (!hasArtifactDirectory(store))
+    return {};
+  const startedPath = startedPathFor(store, runId);
+  const resultPath = resultPathFor(store, runId);
+  const started = Date.now();
+  while (Date.now() - started < deadlineMs) {
+    try {
+      const startedState = JSON.parse(await readFile4(startedPath, "utf8"));
+      if (typeof startedState.pid === "number")
+        return { commandPid: startedState.pid };
+    } catch {}
+    const final = await readRunResult(store, runId);
+    if (final) {
+      if (final.spawnFailed)
+        return { spawnError: final.errorText };
+      return { commandPid: undefined };
+    }
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  return {};
 }
 function withTimeout(promise, timeoutMs, onTimeout) {
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0)
@@ -1608,7 +1883,7 @@ var params = _Object_({
   action: Optional(Union([Literal("delegate"), Literal("wait"), Literal("cancel")], { description: "Defaults to delegate when prompt is set; wait or cancel needs runId." }))
 });
 async function miwarang_default(pi) {
-  const configPath = process.env.MIWARANG_CONFIG ?? join2(homedir2(), ".config/miwarang/config.json");
+  const configPath = process.env.MIWARANG_CONFIG ?? join3(homedir2(), ".config/miwarang/config.json");
   const config = await loadConfig(configPath);
   const store = new RunStore({ directory: config.runsDirectory });
   const tracker = createRunTracker({

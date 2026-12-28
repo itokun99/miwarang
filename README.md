@@ -128,9 +128,9 @@ Each backend can name the agent its harness should run, via the backend's own `a
 
 ## Tools
 
-- `miwarang_delegate({ prompt, mode?, backend?, cwd? })` — delegate a task. `mode` is `foreground` (default) or `background`. `backend` overrides the chain order for an intentional harness choice; it must name a configured backend.
-- `miwarang_wait({ sessionId | runId, backend? })` — wait for a background run and return its terminal result.
-- `miwarang_cancel({ sessionId | runId, backend? })` — interrupt a background run.
+- `miwarang_delegate({ prompt?, mode?, backend?, cwd?, hand?, resume?, sessionId?, tasks?, output_contract? })` — delegate a task. `mode` is `foreground` (default) or `background`. `backend` overrides the chain order for an intentional harness choice; it must name a configured backend. `tasks` fans out independent delegations and returns per-item `ok`/`error` in input order (concurrency capped by `maxConcurrency`). `hand` requires a backend declaring the `hand` capability. `resume: true` with a stored `sessionId` continues that session when the backend configures `resumeArgs`. `output_contract` selects `full` (default), `summary` (redacted, 4 KB cap) or `json` (envelope only).
+- `miwarang_wait({ sessionId | runId, backend?, output_contract? })` — wait for a background run and return its terminal result.
+- `miwarang_cancel({ sessionId | runId, backend?, output_contract? })` — interrupt a background run.
 - `/miwarang` — list the background runs tracked in the current session.
 
 Background runs carry the caller's thread/session identity (`omoThreadId`) alongside the backend run/session ID, so the main orchestrator can correlate and validate results.
@@ -170,12 +170,15 @@ Background runs carry the caller's thread/session identity (`omoThreadId`) along
 - `backends` — map of backend id to its config. `type` is one of `opencode-cli`, `command`, or `koma-sdk`.
 - `delegation` — ordered chain of backend ids; the first available backend wins, later entries act as fallbacks.
 - `agent` (per backend) — the harness agent Miwarang delegates to. It is passed through `{{agent}}` in the backend's args when present; Koma owns its agent internally.
+- `capabilities` (per backend) — array of optional capabilities the backend declares, e.g. `["hand"]`. A delegate call using `hand` is rejected unless the selected backend declares it.
+- `resumeArgs` (per backend) — argv template used when the caller sets `resume: true`; it must contain `{{sessionId}}` where the stored session id goes.
+- `maxConcurrency` — upper bound on parallel `tasks` in one fan-out call (default 4).
 - `runsDirectory` — where background command/koma run records are stored.
 
 ### Backend types
 
 - `opencode-cli` — runs `opencode run` (the supported automation path per [opencode.ai/docs](https://opencode.ai/docs/cli)). The OpenCode harness supplies its configured model; Miwarang only passes the configured agent. The old experimental `opencode-v2` SDK backend was removed in v0.9.0.
-- `command` — any executable plus an argv array. Placeholders: `{{agent}}` and `{{cwd}}`. `promptInput` is `argument` (append the prompt as one argument) or `stdin` (default; write the prompt to stdin). Commands run without a shell; prompts are never interpolated into a command string.
+- `command` — any executable plus an argv array. Placeholders: `{{agent}}`, `{{cwd}}`, `{{hand}}` and `{{sessionId}}`. `promptInput` is `argument` (append the prompt as one argument) or `stdin` (default; write the prompt to stdin). Commands run without a shell; prompts are never interpolated into a command string.
 - `koma-sdk` — speaks Koma's SDK stdio adapter (`koma sdk serve`), a JSON Lines protocol (`hello`, `create`, `submit`, `state` events, `interrupt`, `detach`). Koma's headless `koma run` prints only session metadata, so the SDK adapter is the supported path. Koma owns its model and agent; Miwarang sends only the prompt, cwd, and policy (default `{ "plan": "forbid", "approval": "reject" }`).
 
 ### Failure classification (which errors advance the chain)

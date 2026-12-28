@@ -280,13 +280,13 @@ describe("miwarang MCP stdio server", () => {
     expect(result.failed).toBe(1);
     child.kill("SIGTERM");
   }, 20000);
-  test("re-attaches to a background run after server restart and fails a dead pid", async () => {
+  test("a background run survives a server restart and wait returns its real final state", async () => {
     const configPath = await makeConfig({
       backends: {
         sleeper: {
           type: "command",
           command: process.execPath,
-          args: ["-e", "setTimeout(() => {}, 800)"],
+          args: ["-e", "setTimeout(() => { console.log('SLEEPER_DONE'); }, 1500)"],
           promptInput: "argument",
           timeoutMs: 10000,
         },
@@ -300,7 +300,6 @@ describe("miwarang MCP stdio server", () => {
     const runId = JSON.parse(details.slice(details.indexOf("{"))).runId;
     const { readFileSync } = await import("node:fs");
     const { join: pathJoin } = await import("node:path");
-    const { tmpdir } = await import("node:os");
     const dir = JSON.parse(readFileSync(configPath, "utf8")).runsDirectory;
     await until(() => {
       try {
@@ -311,13 +310,32 @@ describe("miwarang MCP stdio server", () => {
     }, 5000);
     first.child.kill("SIGKILL");
     await new Promise((resolve) => first.child.once("exit", resolve));
-    await new Promise((resolve) => setTimeout(resolve, 900));
     const second = startServer(configPath);
     second.send({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "miwarang_wait", arguments: { runId } } });
-    await until(() => second.frames.some((f) => f.id === 2), 10000);
-    const body = JSON.parse(second.frames.find((f) => f.id === 2).result.content[0].text.slice(second.frames.find((f) => f.id === 2).result.content[0].text.indexOf("{")));
-    expect(body.state).toBe("failed");
-    expect(body.lastState).toBe("running");
+    await until(() => second.frames.some((f) => f.id === 2), 15000);
+    const bodyText = frame(second.frames, 2).result.content[0].text;
+    const body = JSON.parse(bodyText.slice(bodyText.indexOf("{")));
+    expect(body.state).toBe("completed");
+    expect(body.text).toContain("SLEEPER_DONE");
     second.child.kill("SIGTERM");
   }, 30000);
+
+  test("a dead background run without a supervisor result is failed with its last state", async () => {
+    const configPath = await makeConfig();
+    const config = JSON.parse(await (await import("node:fs/promises")).readFile(configPath, "utf8"));
+    const runId = "run_00000000-0000-4000-8000-000000000000";
+    await (await import("node:fs/promises")).mkdir(config.runsDirectory, { recursive: true });
+    await writeFile(
+      join(config.runsDirectory, `${runId}.json`),
+      JSON.stringify({ id: runId, backend: "echo", state: "running", pid: 999999 }),
+    );
+    const { child, frames, send } = startServer(configPath);
+    send({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "miwarang_wait", arguments: { runId } } });
+    await until(() => frames.some((f) => f.id === 1), 10000);
+    const text = frame(frames, 1).result.content[0].text;
+    const body = JSON.parse(text.slice(text.indexOf("{")));
+    expect(body.state).toBe("failed");
+    expect(body.lastState).toBe("running");
+    child.kill("SIGTERM");
+  }, 20000);
 });

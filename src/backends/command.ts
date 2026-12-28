@@ -1,34 +1,25 @@
 import { spawn as spawnProcess } from "node:child_process";
+import { readFile } from "node:fs/promises";
 import { RunStore } from "../runs/store.ts";
-import { redactSecrets } from "../redact.ts";
+import { redactSecrets, SECRET_PATTERNS } from "../redact.ts";
 import { emitDelta } from "../stream.ts";
+import { RUN_SUPERVISOR_SCRIPT } from "./run-supervisor.ts";
+import {
+  applyFinalResult,
+  hasArtifactDirectory,
+  isNonTerminal,
+  pidAlive,
+  readRunResult,
+  resultPathFor,
+  startedPathFor,
+  waitForRunResult,
+} from "../runs/recovery.ts";
 
 const MAX_CAPTURE_BYTES = 1024 * 1024;
 // Bounded escalation after SIGTERM: if the process group ignores SIGTERM this
 // long, SIGKILL ends it so cancel() can return a terminal state.
 const CANCEL_GRACE_MS = 3000;
 const CANCEL_ESCALATION_SIGNAL = "SIGKILL";
-const TERMINAL_STATES = new Set(["completed", "failed", "cancelled"]);
-const PID_POLL_MS = 100;
-
-function isNonTerminal(state: unknown): boolean {
-  return typeof state === "string" && !TERMINAL_STATES.has(state);
-}
-
-function pidAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "EPERM";
-  }
-}
-
-async function waitForPidExit(pid: number): Promise<void> {
-  while (pidAlive(pid)) {
-    await new Promise((resolve) => setTimeout(resolve, PID_POLL_MS));
-  }
-}
 
 export interface CommandConfig {
   command: string;
@@ -175,7 +166,15 @@ export function createCommandBackend(
       command: invocation.command,
       startedAt: new Date().toISOString(),
     });
-    const child = spawn(invocation.command, invocation.args, {
+    const resultPath = resultPathFor(runStore, record.id);
+    const startedPath = startedPathFor(runStore, record.id);
+    const spec = {
+      command: invocation.command,
+      args: invocation.args,
+      cwd: invocation.cwd,
+      patterns: SECRET_PATTERNS.map((pattern) => ({ source: pattern.source, flags: pattern.flags })),
+    };
+    const child = spawn(process.execPath, ["-e", RUN_SUPERVISOR_SCRIPT, JSON.stringify(spec), resultPath, startedPath], {
       cwd: invocation.cwd,
       detached: process.platform !== "win32",
       stdio: ["pipe", "pipe", "pipe"],
@@ -193,19 +192,21 @@ export function createCommandBackend(
       .then(async (result) => {
         await spawned;
         run.settled = true;
-        const state = run.cancelRequested
-          ? "cancelled"
-          : result.exitCode === 0
-            ? "completed"
-            : "failed";
-        const updated = await runStore.update(record.id, {
-          state,
-          exitCode: result.exitCode,
-          signal: result.signal,
-          resultText: redactSecrets(result.stdout),
-          errorText: redactSecrets(result.stderr),
-          finishedAt: new Date().toISOString(),
-        });
+        const final = await readRunResult(runStore, record.id);
+        const updated = final
+          ? await applyFinalResult(runStore, record.id, final)
+          : await runStore.update(record.id, {
+              state: run.cancelRequested
+                ? "cancelled"
+                : result.exitCode === 0
+                  ? "completed"
+                  : "failed",
+              exitCode: result.exitCode,
+              signal: result.signal,
+              resultText: redactSecrets(result.stdout),
+              errorText: redactSecrets(result.stderr),
+              finishedAt: new Date().toISOString(),
+            });
         active.delete(record.id);
         return updated as Record<string, any>;
       })
@@ -222,7 +223,18 @@ export function createCommandBackend(
 
     try {
       await waitForSpawn(child);
-      await runStore.update(record.id, { state: "running", pid: child.pid });
+      const handshake = await waitForSupervisorStart(runStore, record.id, child.pid);
+      if (handshake.spawnError) {
+        markSpawned();
+        run.cancelRequested = true;
+        await run.completion.catch(() => {});
+        throw new Error(redactSecrets(handshake.spawnError));
+      }
+      await runStore.update(record.id, {
+        state: "running",
+        pid: handshake.commandPid ?? child.pid,
+        supervisorPid: child.pid,
+      });
       markSpawned();
       if (child.unref) child.unref();
       return { runId: record.id, state: "running" };
@@ -240,32 +252,38 @@ export function createCommandBackend(
       const record = await run.completion;
       return runResult(record as Record<string, any>);
     }
-    let record = await runStore.get(runId);
-    if (!record) throw new Error(`No command run found for ID ${runId}`);
-    const pid = typeof record.pid === "number" ? record.pid : undefined;
-    if (pid !== undefined && isNonTerminal(record.state)) {
-      if (pidAlive(pid)) {
-        await waitForPidExit(pid);
-        record = (await runStore.get(runId)) ?? record;
-      }
-      if (isNonTerminal(record.state)) {
-        const lastState = record.state as string;
-        record = await runStore.update(runId, {
-          state: "failed",
-          lastState,
-          errorText: `Process ${pid} exited while the server was not attached`,
-          finishedAt: new Date().toISOString(),
-        });
-      }
-    }
+    const record = await waitForRunResult(runStore, runId);
     return runResult(record as Record<string, any>);
   }
 
   async function cancel(runId: string) {
     const run = active.get(runId);
-    if (!run) {
+    if (!run || run.settled) {
       const record = await runStore.get(runId);
       if (!record) throw new Error(`No command run found for ID ${runId}`);
+      const pid = typeof record.pid === "number" ? record.pid : undefined;
+      if (pid !== undefined && isNonTerminal(record.state) && pidAlive(pid)) {
+        const supervisorPid = typeof record.supervisorPid === "number" ? record.supervisorPid : undefined;
+        try {
+          if (supervisorPid !== undefined && pidAlive(supervisorPid)) {
+            process.kill(supervisorPid, "SIGTERM");
+          } else if (process.platform !== "win32") {
+            process.kill(-pid, "SIGTERM");
+          } else {
+            process.kill(pid, "SIGTERM");
+          }
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+        }
+        const updated = await waitForRunResult(runStore, runId);
+        return {
+          runId,
+          state: updated.state as string,
+          exitCode: typeof updated.exitCode === "number" ? updated.exitCode : undefined,
+          signal: typeof updated.signal === "string" ? updated.signal : null,
+          cancelled: true,
+        };
+      }
       return {
         runId,
         state: record.state as string,
@@ -357,6 +375,37 @@ function waitForSpawn(child: ReturnType<typeof spawnProcess>): Promise<void> {
     child.once("spawn", () => resolve());
     child.once("error", (error: NodeJS.ErrnoException) => reject(error));
   });
+}
+
+interface SupervisorHandshake {
+  commandPid?: number;
+  spawnError?: string;
+}
+
+// Wait for the supervisor to report that the command spawned (its pid) or
+// failed to spawn. Stub stores without a directory skip the handshake.
+async function waitForSupervisorStart(
+  store: RunStore,
+  runId: string,
+  deadlineMs = 2000,
+): Promise<SupervisorHandshake> {
+  if (!hasArtifactDirectory(store)) return {};
+  const startedPath = startedPathFor(store, runId);
+  const resultPath = resultPathFor(store, runId);
+  const started = Date.now();
+  while (Date.now() - started < deadlineMs) {
+    try {
+      const startedState = JSON.parse(await readFile(startedPath, "utf8")) as { pid?: number };
+      if (typeof startedState.pid === "number") return { commandPid: startedState.pid };
+    } catch {}
+    const final = await readRunResult(store, runId);
+    if (final) {
+      if (final.spawnFailed) return { spawnError: final.errorText };
+      return { commandPid: undefined };
+    }
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  return {};
 }
 
 function withTimeout<T>(promise: Promise<T>, timeoutMs: unknown, onTimeout: () => void): Promise<T> {
