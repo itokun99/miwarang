@@ -8,7 +8,9 @@ export interface BackendConfig {
   type: BackendType;
   command?: string;
   args?: string[];
+  resumeArgs?: string[];
   agent?: string;
+  capabilities?: string[];
   promptInput?: "stdin" | "argument";
   timeoutMs?: number;
   policy?: { plan: string; approval: string };
@@ -21,6 +23,7 @@ export interface MiwarangConfig {
   backends: Record<string, BackendConfig>;
   delegation: string[];
   runsDirectory?: string;
+  maxConcurrency?: number;
   [key: string]: unknown;
 }
 
@@ -70,6 +73,12 @@ export function validateConfig(config: MiwarangConfig): void {
   if (!config.backends || typeof config.backends !== "object" || Array.isArray(config.backends)) {
     throw new Error("Miwarang config must define a backends object");
   }
+  if (
+    config.maxConcurrency !== undefined &&
+    (!Number.isInteger(config.maxConcurrency) || (config.maxConcurrency as number) < 1)
+  ) {
+    throw new Error("Miwarang config maxConcurrency must be a positive integer");
+  }
   const backendIds = Object.keys(config.backends);
   if (!backendIds.length) {
     throw new Error("Miwarang config must define at least one backend");
@@ -114,6 +123,12 @@ function validateBackend(id: string, backend: BackendConfig): void {
   if (backend.agent !== undefined && typeof backend.agent !== "string") {
     throw new Error(`Backend ${id} agent must be a string`);
   }
+  if (
+    backend.capabilities !== undefined &&
+    (!Array.isArray(backend.capabilities) || backend.capabilities.some((cap) => typeof cap !== "string"))
+  ) {
+    throw new Error(`Backend ${id} capabilities must be a string array`);
+  }
   if (backend.type === "koma-sdk") return;
   if (typeof backend.command !== "string" || !backend.command) {
     throw new Error(`Backend ${id} must define a command`);
@@ -123,6 +138,12 @@ function validateBackend(id: string, backend: BackendConfig): void {
     backend.args.some((arg) => typeof arg !== "string")
   ) {
     throw new Error(`Backend ${id} args must be a string array`);
+  }
+  if (
+    backend.resumeArgs !== undefined &&
+    (!Array.isArray(backend.resumeArgs) || backend.resumeArgs.some((arg) => typeof arg !== "string"))
+  ) {
+    throw new Error(`Backend ${id} resumeArgs must be a string array`);
   }
   if (
     backend.promptInput !== undefined &&

@@ -113,4 +113,32 @@ describe("delegation chain", () => {
       invoke(tools.get("miwarang_delegate"), { prompt: "Inspect this project" }),
     ).rejects.toThrow(/rate limit/);
   });
+  test("passes hand to a hand-capable backend and rejects others naming the capability", async () => {
+    const capable = {
+      runForeground: async (request: any) => ({ text: `hand=${request.hand}` }),
+      start: async () => ({ runId: "run_1", state: "running" }),
+    };
+    const harness = makeHarness({
+      config: {
+        backends: {
+          remote: { type: "command", command: "x", args: ["{{hand}}"], capabilities: ["hand"] },
+          plain: { type: "command", command: "y", args: [] },
+        },
+        delegation: ["remote"],
+      } as any,
+      backends: { remote: capable, plain: capable },
+    });
+    const ok = await invoke(harness.tools.get("miwarang_delegate"), { prompt: "work", hand: "laptop" });
+    expect(ok.content[0].text).toBe("hand=laptop");
+    const reject = makeHarness({
+      config: {
+        backends: { plain: { type: "command", command: "y", args: [] } },
+        delegation: ["plain"],
+      } as any,
+      backends: { plain: capable },
+    });
+    await expect(
+      invoke(reject.tools.get("miwarang_delegate"), { prompt: "work", hand: "laptop" }),
+    ).rejects.toThrow(/plain.*hand/);
+  });
 });

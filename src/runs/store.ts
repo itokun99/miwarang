@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -44,6 +44,26 @@ export class RunStore {
     const record = { ...current, ...values, id };
     await this.write(record);
     return record;
+  }
+
+  async list(): Promise<RunRecord[]> {
+    let entries: string[];
+    try {
+      entries = await readdir(this.directory);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+      throw error;
+    }
+    const records: RunRecord[] = [];
+    for (const entry of entries) {
+      if (!entry.endsWith(".json")) continue;
+      try {
+        records.push(JSON.parse(await readFile(join(this.directory, entry), "utf8")) as RunRecord);
+      } catch {
+        // A torn or foreign file must not break startup recovery.
+      }
+    }
+    return records;
   }
 
   async remove(id: string): Promise<void> {

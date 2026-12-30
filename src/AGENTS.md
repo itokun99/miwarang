@@ -22,7 +22,8 @@ TypeScript source for the Miwarang Delegate Senpi extension, host-neutral delega
 
 ## CONVENTIONS
 - Bun executes `.ts` imports directly; no build step. Strict `tsc --noEmit` covers only `src/**/*.ts` (see tsconfig); tests and integrations are outside it.
-- Miwarang never selects models: backends receive `{cwd, prompt, agent}`; the harness owns its model/agent config. `{{agent}}` and `{{cwd}}` are the only argv placeholders.
+- Miwarang never selects models: backends receive `{cwd, prompt, agent}` (plus optional `hand`, `resumeSessionId`); the harness owns its model/agent config. `{{agent}}`, `{{cwd}}`, `{{hand}}` and `{{sessionId}}` are the argv placeholders.
+- Background command runs are parented by a detached supervisor (`src/backends/run-supervisor.ts` inlined as `bun -e`) that writes the final exit state to `<runId>.result.json`; startup recovery and `wait` share resolution in `src/runs/recovery.ts`.
 - Prompts travel as one appended argv value or via stdin (`promptInput: "argument" | "stdin"`); never interpolated into a shell.
 - Dependencies stay injectable: `setupExtension` takes config/backends/runStore/timers; backend factories take spawn/run-store seams.
 - `omoThreadId` is the host session identity (`ctx.sessionId`), attached to background details and wait/cancel results; it is deliberately not written to persistent run records.

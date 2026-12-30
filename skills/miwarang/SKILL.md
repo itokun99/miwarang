@@ -40,9 +40,9 @@ are unavailable, report that rather than claiming the task was delegated.
 
 Senpi/OMO, the OpenCode V2 plugin, and the MCP server expose these tools:
 
-- `miwarang_delegate({ prompt, mode?, backend?, cwd? })`
-- `miwarang_wait({ runId, backend? })`
-- `miwarang_cancel({ runId, backend? })`
+- `miwarang_delegate({ prompt?, tasks?, mode?, backend?, cwd?, hand?, resume?, sessionId?, output_contract? })`
+- `miwarang_wait({ runId?, sessionId?, backend?, output_contract? })`
+- `miwarang_cancel({ runId?, sessionId?, backend?, output_contract? })`
 
 The Pi and OMP extensions expose one `miwarang` tool. Set `action` to
 `delegate`, `wait`, or `cancel`; when omitted, `prompt` selects delegate and

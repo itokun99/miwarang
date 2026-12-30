@@ -96,6 +96,25 @@ describe("buildCommandInvocation", () => {
     ).toThrow(/requires the agent value/);
   });
 
+  test("expands resumeArgs with sessionId and fails explicitly when resumeArgs is missing", () => {
+    expect(
+      buildCommandInvocation(
+        {
+          command: "agent-cli",
+          args: ["run"],
+          resumeArgs: ["resume", "{{sessionId}}"],
+          promptInput: "argument",
+        },
+        { prompt: "continue", resumeSessionId: "ses_abc" },
+      ).args,
+    ).toEqual(["resume", "ses_abc", "continue"]);
+    expect(() =>
+      buildCommandInvocation(
+        { command: "agent-cli", args: ["run"], promptInput: "argument" },
+        { prompt: "continue", resumeSessionId: "ses_abc" },
+      ),
+    ).toThrow(/cannot resume/);
+  });
   test("rejects an empty prompt", () => {
     expect(() =>
       buildCommandInvocation(
@@ -103,6 +122,20 @@ describe("buildCommandInvocation", () => {
         { prompt: "" },
       ),
     ).toThrow(/non-empty string/);
+  });
+  test("expands the hand placeholder and rejects missing hand", () => {
+    expect(
+      buildCommandInvocation(
+        { command: "agent-cli", args: ["--hand", "{{hand}}"], promptInput: "argument" },
+        { prompt: "work", hand: "laptop" },
+      ).args,
+    ).toEqual(["--hand", "laptop", "work"]);
+    expect(() =>
+      buildCommandInvocation(
+        { command: "agent-cli", args: ["--hand", "{{hand}}"], promptInput: "argument" },
+        { prompt: "work" },
+      ),
+    ).toThrow(/requires the hand value/);
   });
 });
 
